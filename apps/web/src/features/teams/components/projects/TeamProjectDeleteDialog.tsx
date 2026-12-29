@@ -17,13 +17,14 @@ export default function TeamProjectDeleteDialog({
   onClose: () => void;
 }) {
   const t = useTranslations('projects.deleteDialog');
+  const tProjects = useTranslations('projects');
   const [confirmText, setConfirmText] = useState('');
   const deleteProject = useDeleteTeamProject();
   const matches = confirmText.trim() === project.key;
 
   return (
     <ConfirmDialog
-      title={t('title', { name: project.name })}
+      title={tProjects('deleteAction')}
       confirmLabel={t('confirm')}
       confirmDisabled={!matches}
       onClose={onClose}
@@ -51,7 +52,7 @@ export default function TeamProjectDeleteDialog({
       <Input
         value={confirmText}
         onChange={(e) => setConfirmText(e.target.value)}
-        placeholder={project.key}
+        aria-label={t.markup('typeToConfirm', { key: project.key, code: (chunks) => chunks })}
         autoFocus
       />
     </ConfirmDialog>

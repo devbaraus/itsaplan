@@ -1,13 +1,16 @@
-import { marked } from 'marked';
+import { marked, type MarkedToken, type Tokens } from 'marked';
 import DOMPurify, { type UponSanitizeAttributeHookEvent } from 'isomorphic-dompurify';
 import { parseChartSpec, type ChartSpec } from '@/utils/chartSpec';
-import { mediaUrl } from '@/lib/api/core/media';
-import { allowedImageStyle } from '@/utils/imageStyle';
+import { allowedImageStyle } from '@repo/editor';
 
 // Content whose links lead away from the current view (release notes, agent chat)
 // asks for newTabLinks, so following one does not replace what the reader was on.
+// imageNames writes the name of each image after it, for a reader who has to see the whole text.
+// isTextLink picks the links to leave as their text.
 export interface HtmlOptions {
   newTabLinks?: boolean;
+  imageNames?: boolean;
+  isTextLink?: (href: string) => boolean;
 }
 
 function newTab(node: Element): void {
@@ -26,17 +29,21 @@ function restrictImageStyle(node: Element, data: UponSanitizeAttributeHookEvent)
   else data.keepAttr = false;
 }
 
-// HTML that arrives already rendered, made safe for dangerouslySetInnerHTML. Used
-// for release notes, which GitHub renders and the api passes through unchanged.
-export function sanitizeHtml(html: string, options?: HtmlOptions): string {
+function withHooks<T>(options: HtmlOptions | undefined, sanitize: () => T): T {
   DOMPurify.addHook('uponSanitizeAttribute', restrictImageStyle);
   if (options?.newTabLinks) DOMPurify.addHook('afterSanitizeAttributes', newTab);
   try {
-    return DOMPurify.sanitize(html);
+    return sanitize();
   } finally {
     DOMPurify.removeHook('afterSanitizeAttributes', newTab);
     DOMPurify.removeHook('uponSanitizeAttribute', restrictImageStyle);
   }
+}
+
+// HTML that arrives already rendered, made safe for dangerouslySetInnerHTML. Used
+// for release notes, which GitHub renders and the api passes through unchanged.
+export function sanitizeHtml(html: string, options?: HtmlOptions): string {
+  return withHooks(options, () => DOMPurify.sanitize(html));
 }
 
 // Markdown to display-ready HTML. `marked` passes raw HTML in the source
@@ -46,8 +53,37 @@ export function sanitizeHtml(html: string, options?: HtmlOptions): string {
 // breaks:true so a single newline becomes a line break, matching the
 // MarkdownEditor used in the issue detail (tiptap-markdown breaks:true).
 export function renderMarkdown(value: string, options?: HtmlOptions): string {
-  const html = marked.parse(value, { async: false, breaks: true }) as string;
-  return sanitizeHtml(html, options);
+  return sanitizeHtml(toHtml(value), options);
+}
+
+function toHtml(value: string): string {
+  return marked.parse(value, { async: false, breaks: true });
+}
+
+// The same, as the nodes at its top level. `.md-content` spaces its direct children, so each
+// of them has to be rendered as one, with no wrapper around it.
+export function markdownNodes(value: string, options?: HtmlOptions): ChildNode[] {
+  const fragment = withHooks(options, () =>
+    DOMPurify.sanitize(toHtml(value), { RETURN_DOM_FRAGMENT: true }),
+  );
+  if (!fragment) return [];
+  for (const table of fragment.querySelectorAll('table')) wrapTable(table);
+  if (options?.isTextLink) {
+    for (const link of fragment.querySelectorAll('a[href]')) {
+      if (options.isTextLink(link.getAttribute('href')!)) link.replaceWith(...link.childNodes);
+    }
+  }
+  if (options?.imageNames) {
+    for (const image of fragment.querySelectorAll('img')) image.after(` ${image.alt} `);
+  }
+  return Array.from(fragment.childNodes);
+}
+
+function wrapTable(table: Element): void {
+  const wrapper = table.ownerDocument.createElement('div');
+  wrapper.className = 'tableWrapper';
+  table.replaceWith(wrapper);
+  wrapper.append(table);
 }
 
 // A file the user attached to a chat message arrives as a marker with the
@@ -58,7 +94,7 @@ export function renderMarkdown(value: string, options?: HtmlOptions): string {
 export const FILE_MARKER = /\[file: "([^"]+)" \(attachment id: ([0-9a-f-]{36})\)\]/gi;
 
 export function fileMarkerUrl(id: string): string {
-  return mediaUrl(`/chat-attachments/${id}/raw?download=1`);
+  return `/protected-media/chat-attachments/${id}/raw`;
 }
 
 function linkFileMarkers(text: string): string {
@@ -66,6 +102,55 @@ function linkFileMarkers(text: string): string {
     const label = name.replace(/[[\]\\]/g, '\\$&');
     return `[${label}](${fileMarkerUrl(id)})`;
   });
+}
+
+// Whether the page made of a text, with the names of its images, leaves a part of it out. An image
+// of another site counts: what it shows is not in the text and can change after it was read.
+export function hidesText(value: string): boolean {
+  const tokens = marked.lexer(linkFileMarkers(value));
+  // Some link definitions in nested quotes are here and in no token.
+  let hides = Object.keys(tokens.links).length > 0;
+  marked.walkTokens(tokens, (token) => {
+    hides ||= isLeftOut(token as MarkedToken);
+  });
+  return hides;
+}
+
+// Without a dot, so the path cannot lead out of the folder.
+const OWN_FILE = /^\/(protected-)?media\/[\w/-]+$/;
+const CODE_LANGUAGE = /^[\w.+#-]{0,20}$/;
+
+function isLeftOut(token: MarkedToken): boolean {
+  switch (token.type) {
+    case 'html':
+      return true;
+    case 'link':
+      return (
+        Boolean(token.title) ||
+        !hasVisibleText(token.text) ||
+        !DOMPurify.isValidAttribute('a', 'href', token.href)
+      );
+    case 'image':
+      return Boolean(token.title) || !OWN_FILE.test(token.href);
+    case 'code':
+      return !CODE_LANGUAGE.test(token.lang ?? '');
+    case 'table':
+      return losesCells(token);
+    default:
+      return false;
+  }
+}
+
+// Entities and the characters Unicode draws as nothing can make a link no one sees.
+function hasVisibleText(text: string): boolean {
+  return /[\p{L}\p{N}]/u.test(text.replace(/&[^;\s]+;|\p{DI}/gu, ''));
+}
+
+// A row with more cells than the head loses the rest, and the token keeps them only in `raw`.
+function losesCells({ raw, rows }: Tokens.Table): boolean {
+  const bare = (text: string) => text.replace(/[\s|\\]/g, '');
+  const written = raw.split('\n').slice(2).join('');
+  return bare(written) !== bare(rows.flatMap((row) => row.map((cell) => cell.text)).join(''));
 }
 
 // A chart an agent embedded in its answer, as one fenced block:
@@ -78,7 +163,7 @@ function linkFileMarkers(text: string): string {
 // places it in the text. Splitting the fences out is what draws them as charts
 // instead of the JSON code block `marked` would produce.
 export type MarkdownSegment =
-  | { kind: 'markdown'; html: string }
+  | { kind: 'markdown'; nodes: ChildNode[] }
   // The fence is still open: the answer is streaming in and the spec is incomplete.
   | { kind: 'pending' }
   // `source` is the fence body the spec was parsed from: the answer is re-split on
@@ -137,7 +222,12 @@ function openFence(line: string): OpenFence | null {
 // written by a model, and the check a spec goes through is strict enough that a block
 // passing it is a chart. A block that is not one stays in the markdown, so a model that
 // wrote malformed JSON shows it as the code block it is instead of vanishing.
-export function markdownSegments(value: string, options?: HtmlOptions): MarkdownSegment[] {
+// With `agentBlocks` false every fence stays a code block: text people write cannot place an
+// import card, which another reader could confirm.
+export function markdownSegments(
+  value: string,
+  options?: HtmlOptions & { agentBlocks?: boolean },
+): MarkdownSegment[] {
   const lines = value.split('\n');
   const segments: MarkdownSegment[] = [];
   let buffer: string[] = [];
@@ -146,11 +236,11 @@ export function markdownSegments(value: string, options?: HtmlOptions): Markdown
     const text = buffer.join('\n');
     buffer = [];
     if (text.trim())
-      segments.push({ kind: 'markdown', html: renderMarkdown(linkFileMarkers(text), options) });
+      segments.push({ kind: 'markdown', nodes: markdownNodes(linkFileMarkers(text), options) });
   }
 
   for (let i = 0; i < lines.length; i++) {
-    const fence = openFence(lines[i]);
+    const fence = options?.agentBlocks === false ? null : openFence(lines[i]);
     if (!fence) {
       buffer.push(lines[i]);
       continue;

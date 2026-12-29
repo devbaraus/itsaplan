@@ -7,12 +7,8 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
-import {
-  FIELD_TYPES,
-  FIELD_TYPE_ICONS,
-  MEMBER_SCOPES,
-  useFieldTypeLabel,
-} from '../../utils/fieldTypes';
+import { FIELD_TYPE_ICONS } from '@/components/common/fields/fieldTypeIcons';
+import { FIELD_TYPES, MEMBER_SCOPES, useFieldTypeLabel } from '../../utils/fieldTypes';
 import SettingsWarningBanner from '../SettingsWarningBanner';
 import FieldOptionsEditor, { parseOptionValues, type OptionDraft } from './FieldOptionsEditor';
 
@@ -43,8 +39,7 @@ export default function SettingsCustomFieldDialog({
   onSubmit,
   onClose,
 }: {
-  // The group the field belongs to, named in the dialog header: an issue type or
-  // the project-wide scope.
+  // The group the field belongs to, named in the title: an issue type or the project-wide scope.
   group: string;
   // The field being edited; absent while adding one.
   initial?: CustomField;
@@ -62,14 +57,16 @@ export default function SettingsCustomFieldDialog({
     () => initial?.options.map((o) => ({ key: `option-${o.id}`, id: o.id, value: o.value })) ?? [],
   );
   const [pendingOptions, setPendingOptions] = useState('');
-  const isMember = fieldType === 'member';
+  const isMember = fieldType === 'member' || fieldType === 'multi_member';
 
   // What the values issues already hold will not survive. Only an existing field has
   // any, so a new one warns about nothing.
   const typeChanged = initial != null && fieldType !== initial.fieldType;
+  // A member field that comes to hold several people keeps the one it holds.
+  const valuesKept = initial?.fieldType === 'member' && fieldType === 'multi_member';
   const scopeNarrowed =
     initial != null &&
-    !typeChanged &&
+    (!typeChanged || valuesKept) &&
     isMember &&
     memberScope !== 'all' &&
     memberScope !== initial.memberScope;
@@ -100,7 +97,7 @@ export default function SettingsCustomFieldDialog({
   }
 
   return (
-    <Modal title={t(initial ? 'editField' : 'addField')} crumb={group} onClose={onClose} wide>
+    <Modal title={t(initial ? 'editFieldIn' : 'addFieldTo', { group })} onClose={onClose} wide>
       <form
         className="space-y-8"
         onSubmit={(event) => {
@@ -151,7 +148,9 @@ export default function SettingsCustomFieldDialog({
                 );
               })}
             </div>
-            {typeChanged && <SettingsWarningBanner>{t('typeChangeWarning')}</SettingsWarningBanner>}
+            {typeChanged && !valuesKept && (
+              <SettingsWarningBanner>{t('typeChangeWarning')}</SettingsWarningBanner>
+            )}
           </div>
 
           {holdsOptions(fieldType) && (

@@ -1,11 +1,15 @@
 'use client';
 
 import { useState } from 'react';
+import { useRouter } from 'next/navigation';
 import { toast } from 'sonner';
 import { useTranslations } from 'next-intl';
 import type { Cycle } from '@/lib/api/endpoints/cycles';
 import { ApiError } from '@/lib/api/core/client';
 import { formatShortDate } from '@/utils/dates';
+import { useWorkspaceSlug } from '@/hooks/useWorkspaceSlug';
+import { emphasis } from '@/utils/emphasis';
+import DialogPlaceName from '@/components/common/overlay/DialogPlaceName';
 import Modal from '@/components/common/overlay/Modal';
 import { Button } from '@/components/ui/button';
 import { Label } from '@/components/ui/label';
@@ -16,27 +20,51 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
-import { usePlannedCyclesQuery, useTransferCycleIssues } from '@/services/cycles.service';
+import {
+  usePlannedCyclesQuery,
+  useTransferCycleIssues,
+  type CyclesSource,
+} from '@/services/cycles.service';
+import { useCyclePlace } from '../hooks/useCyclePlace';
+import { cycleHref } from '../utils/cycleHref';
+import { sameOwner } from '../utils/cycleOwner';
 
-// Moves the cycle's unfinished issues elsewhere. The target is another cycle the
-// project has not finished yet, or "No cycle", which leaves them unplanned. Finished
-// issues stay on this cycle, so it keeps recording what it delivered.
+// Moves the cycle's unfinished issues elsewhere. The target is another cycle their
+// project plans into that has not finished yet — for a team cycle, whose issues belong to
+// several projects, another cycle of its team — or "No cycle", which leaves them
+// unplanned. Finished issues stay on this cycle, so it keeps recording what it delivered.
+// Opened by a finish (`landOnProgress`), it goes on to the cycle's Progress tab when it
+// closes.
 const NO_CYCLE = 'none';
 
 export default function TransferIssuesDialog({
   cycle,
-  projectKey,
+  source,
   onClose,
+  landOnProgress,
 }: {
   cycle: Cycle;
-  projectKey: string;
+  source: CyclesSource;
   onClose: () => void;
+  landOnProgress?: boolean;
 }) {
   const t = useTranslations('cycles.transfer');
+  const place = useCyclePlace(cycle);
+  const router = useRouter();
+  const ws = useWorkspaceSlug();
   const tCommon = useTranslations('common');
   const [target, setTarget] = useState<string>(NO_CYCLE);
-  const transfer = useTransferCycleIssues(projectKey);
-  const targets = (usePlannedCyclesQuery(projectKey).data ?? []).filter((c) => c.id !== cycle.id);
+  const transfer = useTransferCycleIssues();
+  const targets = (usePlannedCyclesQuery(source).data ?? []).filter(
+    (c) =>
+      c.id !== cycle.id &&
+      (sameOwner(c, cycle) || (cycle.teamId == null && 'projectKey' in source)),
+  );
+
+  const close = () => {
+    onClose();
+    if (landOnProgress) router.push(cycleHref(ws, source, cycle, 'progress'));
+  };
 
   const submit = async () => {
     try {
@@ -45,7 +73,7 @@ export default function TransferIssuesDialog({
         targetCycleId: target === NO_CYCLE ? null : Number(target),
       });
       toast.success(t('moved', { count: moved }));
-      onClose();
+      close();
     } catch (err) {
       toast.error(err instanceof ApiError ? err.message : t('failed'));
     }
@@ -54,16 +82,15 @@ export default function TransferIssuesDialog({
   return (
     <Modal
       title={t('title')}
-      crumb={cycle.name}
-      description={t('description')}
-      scope={projectKey}
-      onClose={onClose}
+      description={t.rich('description', { cycle: cycle.name, ...emphasis })}
+      scope={place && <DialogPlaceName {...place} />}
+      onClose={close}
     >
       <div className="flex flex-col gap-4">
         <div className="flex flex-col gap-1.5">
           <Label htmlFor="transfer-target">{t('moveTo')}</Label>
           <Select value={target} onValueChange={setTarget}>
-            <SelectTrigger id="transfer-target">
+            <SelectTrigger id="transfer-target" className="w-full">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -77,7 +104,7 @@ export default function TransferIssuesDialog({
           </Select>
         </div>
         <div className="flex justify-end gap-2">
-          <Button variant="ghost" onClick={onClose}>
+          <Button variant="ghost" onClick={close}>
             {tCommon('cancel')}
           </Button>
           <Button disabled={transfer.isPending} onClick={() => void submit()}>

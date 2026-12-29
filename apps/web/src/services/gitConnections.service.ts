@@ -5,12 +5,13 @@ import {
   listTeamGitProviderConnections,
 } from '@/lib/api/endpoints/git';
 
-const teamConnectionsKey = (teamId: number) => ['teamGitConnections', teamId] as const;
+export const teamConnectionsKey = (teamId: number) => ['teamGitConnections', teamId] as const;
 
-export function useTeamGitProviderConnectionsQuery(teamId: number) {
+export function useTeamGitProviderConnectionsQuery(teamId: number | null) {
   return useQuery({
-    queryKey: teamConnectionsKey(teamId),
-    queryFn: () => listTeamGitProviderConnections(teamId),
+    queryKey: teamConnectionsKey(teamId ?? 0),
+    queryFn: () => listTeamGitProviderConnections(teamId!),
+    enabled: teamId != null,
   });
 }
 

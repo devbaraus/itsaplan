@@ -1,4 +1,5 @@
 import { useTranslations } from 'next-intl';
+import type { Column } from '@/lib/api/endpoints/columns';
 import type { CustomField } from '@/lib/api/endpoints/customFields';
 import type { WorkItemsView } from '@/utils/viewTypes';
 import {
@@ -9,12 +10,14 @@ import {
   type ViewSettings,
 } from '@/utils/viewSettings';
 import { isMemberField } from '@/utils/memberFields';
+import { SORT_FIELDS } from '@/utils/viewTypes';
 import { byKey } from '@/utils/messageKey';
 import { useProjectFeatures } from '@/hooks/useProjectFeatures';
 import DisplayOrderingRow from '@/components/layout/DisplayOrderingRow';
 import DisplaySection from '@/components/layout/DisplaySection';
 import DisplaySettingsRow from '@/components/layout/DisplaySettingsRow';
 import DisplaySettingsSelect from '@/components/layout/DisplaySettingsSelect';
+import DisplayStatusOrderPopover from '@/components/layout/DisplayStatusOrderPopover';
 import DisplayToggleRow from '@/components/layout/DisplayToggleRow';
 
 // Grouping fields, in menu order, before the project's own member custom fields.
@@ -22,12 +25,15 @@ import DisplayToggleRow from '@/components/layout/DisplayToggleRow';
 const GROUP_FIELDS: BuiltinGroupField[] = [
   'none',
   'status',
+  'statusType',
   'assignee',
   'delegate',
+  'source',
   'priority',
   'type',
   'initiative',
   'cycle',
+  'project',
 ];
 
 // The Timeline lays its issues out by date, so instead of an ordering it offers the
@@ -35,16 +41,19 @@ const GROUP_FIELDS: BuiltinGroupField[] = [
 export default function DisplayGroupingRows({
   view,
   settings,
+  columns,
   customFields,
   onChange,
 }: {
   view: WorkItemsView;
   settings: ViewSettings;
+  columns: Column[];
   customFields: CustomField[];
   onChange: (patch: Partial<ViewSettings>) => void;
 }) {
   const t = useTranslations('display');
   const groupLabel = byKey(useTranslations('display.groupFields'));
+  const sortLabel = byKey(useTranslations('display.sortFields'));
 
   // Changing the primary group clears a sub-group that would now duplicate it.
   const setGroup = (group: GroupField) =>
@@ -66,6 +75,11 @@ export default function DisplayGroupingRows({
   const groupOptions = toOptions(view === 'table' ? fields : fields.filter((f) => f !== 'none'));
   // The sub-group never offers the field already used by the primary group.
   const subgroupOptions = toOptions(fields).filter((o) => o.value !== settings.group);
+  const showStatusOrder =
+    columns.length > 1 &&
+    (settings.group === 'status' ||
+      (settings.group !== 'none' && settings.subgroup === 'status') ||
+      settings.sort.field === 'status');
 
   return (
     <DisplaySection title={kanban ? t('sections.board') : t('sections.rows')}>
@@ -94,7 +108,22 @@ export default function DisplayGroupingRows({
           onCheckedChange={(timelineCollapseAll) => onChange({ timelineCollapseAll })}
         />
       ) : (
-        <DisplayOrderingRow sort={settings.sort} onChange={(sort) => onChange({ sort })} />
+        <DisplayOrderingRow
+          label={t('rows.workItemOrder')}
+          sort={settings.sort}
+          options={SORT_FIELDS.map((value) => ({ value, label: sortLabel(value) }))}
+          onChange={(sort) => onChange({ sort })}
+        />
+      )}
+
+      {showStatusOrder && (
+        <DisplaySettingsRow label={t('rows.stateOrder')}>
+          <DisplayStatusOrderPopover
+            columns={columns}
+            statusOrder={settings.statusOrder}
+            onChange={(statusOrder) => onChange({ statusOrder })}
+          />
+        </DisplaySettingsRow>
       )}
     </DisplaySection>
   );

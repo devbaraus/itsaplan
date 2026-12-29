@@ -1,10 +1,11 @@
 import { beforeEach, describe, expect, it } from 'bun:test';
-import { db, agentRun } from '@repo/db';
-import { eq } from 'drizzle-orm';
+import { db, agentRun, notificationDelivery } from '@repo/db';
+import { desc, eq } from 'drizzle-orm';
 import { authedApi, createProject, type Api } from '#tests/helpers/app';
 import { signUpTestUser } from '#tests/helpers/auth';
 import { resetDb } from '#tests/helpers/db';
-import { createAgent, projectIdOf, setAgentProjectRole, teamOf } from '#tests/helpers/agents';
+import { createAgent, setAgentProjectRole, teamOf } from '#tests/helpers/agents';
+import { ownTeamSettings } from '#tests/helpers/notification-settings';
 import { createRole } from '#tests/helpers/roles';
 import { claimDueRuns } from '#modules/agents/core/run-queue';
 import { addDocumentComment } from '../../comments';
@@ -60,7 +61,7 @@ async function documentWithThread(owner: Member) {
       contentJson: paragraph(text('Hello world')),
     })
   ).data!;
-  const doc = documents({ documentId: created.id });
+  const doc = owner.api.documents({ documentId: created.id });
   const root = (
     await doc.comments.post({
       body: 'Is this right?',
@@ -75,6 +76,12 @@ async function documentWithThread(owner: Member) {
 
 const mentions = async (member: Member) =>
   (await member.api.notifications.get({ query: { types: 'mentioned' } })).data!.items;
+
+// The space a page is in, as the service functions take it.
+async function spaceOf(owner: Member, documentId: number) {
+  const page = (await owner.api.documents({ documentId }).get()).data!;
+  return { workspaceId: page.workspaceId, teamId: page.teamId, projectId: page.projectId };
+}
 
 const runsFor = (documentId: number) =>
   db.select().from(agentRun).where(eq(agentRun.documentId, documentId));
@@ -107,6 +114,33 @@ describe('document mentions', () => {
     expect(await mentions(owner)).toHaveLength(0);
   });
 
+  it('mails a member mentioned in a comment, with a link to the comment', async () => {
+    const { owner } = await setup();
+    const member = await addMember(owner);
+    const { id, doc, rootId } = await documentWithThread(owner);
+    const { data } = await owner.api.projects({ projectKey: 'DOC' }).get();
+    await ownTeamSettings(data!.project.teamId, { resend: { enabled: true, apiKey: 're_test' } });
+    const none = { assigned: false, mentioned: false, commented: false, state_changed: false };
+    await member.api.account['notification-preferences'].patch({
+      defaults: {
+        emailEvents: { ...none, mentioned: true },
+        telegramEvents: none,
+        slackEvents: none,
+        discordEvents: none,
+        pushEvents: none,
+      },
+    });
+
+    const reply = await doc.comments.post({ parentId: rootId, body: `@${member.username} look` });
+    const [mail] = await db
+      .select()
+      .from(notificationDelivery)
+      .orderBy(desc(notificationDelivery.id))
+      .limit(1);
+    expect(mail.payload.subject).toBe('You were mentioned: Plan');
+    expect(mail.payload.url).toEndWith(`/docs/${id}?comment=${reply.data!.id}`);
+  });
+
   it('notifies only the handles an edit of a comment adds', async () => {
     const { owner } = await setup();
     const first = await addMember(owner);
@@ -122,6 +156,25 @@ describe('document mentions', () => {
 
     expect(await mentions(first)).toHaveLength(1);
     expect(await mentions(second)).toHaveLength(1);
+  });
+
+  it('notifies only the members a private page is shared with', async () => {
+    const { owner } = await setup();
+    const guest = await addMember(owner);
+    const outsider = await addMember(owner);
+    const { id, doc, rootId } = await documentWithThread(owner);
+    const current = (await doc.get()).data!;
+    await owner.api
+      .documents({ documentId: id })
+      .access.post({ version: current.version, isPrivate: true, memberIds: [guest.userId] });
+
+    await doc.comments.post({
+      parentId: rootId,
+      body: `@${guest.username} @${outsider.username} see this`,
+    });
+
+    expect(await mentions(guest)).toHaveLength(1);
+    expect(await mentions(outsider)).toHaveLength(0);
   });
 
   it('does not notify a member whose role cannot read documents', async () => {
@@ -173,7 +226,8 @@ describe('document mentions', () => {
     expect(run.threadContext).not.toContain('summarize');
   });
 
-  it("names the document in the agent's run history, without the title once it is private", async () => {
+  // Who else stops seeing the run once the document is private: runner-queue.test.ts.
+  it("names the document in the agent's run history, to its owner once it is private", async () => {
     const { owner } = await setup();
     const agent = await createInternalAgent(owner);
     const { id, doc, rootId } = await documentWithThread(owner);
@@ -192,7 +246,10 @@ describe('document mentions', () => {
 
     const { version } = (await doc.get()).data!;
     expect((await doc.access.post({ version, isPrivate: true })).status).toBe(200);
-    expect((await history()).data!.items[0]).toMatchObject({ documentId: id, documentTitle: null });
+    expect((await history()).data!.items[0]).toMatchObject({
+      documentId: id,
+      documentTitle: 'Plan',
+    });
   });
 
   it('starts no run for an agent whose role cannot comment on documents', async () => {
@@ -214,8 +271,10 @@ describe('document mentions', () => {
     const { owner } = await setup();
     const agent = await createInternalAgent(owner);
     const { id, doc, rootId } = await documentWithThread(owner);
-    const projectId = await projectIdOf(owner.api, 'DOC');
-    await addDocumentComment(projectId, id, agent.userId, { parentId: rootId, body: 'Done.' });
+    await addDocumentComment(await spaceOf(owner, id), id, agent.userId, {
+      parentId: rootId,
+      body: 'Done.',
+    });
 
     const answer = (await doc.comments.post({ parentId: rootId, body: 'Thanks, now the summary' }))
       .data!;
@@ -231,9 +290,7 @@ describe('document mentions', () => {
     const { owner } = await setup();
     const agent = await createInternalAgent(owner);
     const { id, rootId } = await documentWithThread(owner);
-    const projectId = await projectIdOf(owner.api, 'DOC');
-
-    await addDocumentComment(projectId, id, agent.userId, {
+    await addDocumentComment(await spaceOf(owner, id), id, agent.userId, {
       parentId: rootId,
       body: `@${agent.username} again`,
     });
@@ -276,7 +333,7 @@ describe('document mentions', () => {
     ).data!;
     expect(await mentions(member)).toHaveLength(0);
 
-    const doc = documents({ documentId: created.id });
+    const doc = owner.api.documents({ documentId: created.id });
     const withMention = paragraph(text('picked '), mention(member.username));
     const updated = (
       await doc.patch({
@@ -299,7 +356,7 @@ describe('document mentions', () => {
     const member = await addMember(owner);
     const created = (await documents.post({ title: 'Notes', content: 'Draft' })).data!;
 
-    await documents({ documentId: created.id }).patch({
+    await owner.api.documents({ documentId: created.id }).patch({
       version: created.version,
       content: `@${member.username} review`,
     });
@@ -319,7 +376,7 @@ describe('document mentions', () => {
         isPrivate: true,
       })
     ).data!;
-    const doc = documents({ documentId: created.id });
+    const doc = owner.api.documents({ documentId: created.id });
 
     await doc.comments.post({
       body: `@${member.username} @${agent.username}`,

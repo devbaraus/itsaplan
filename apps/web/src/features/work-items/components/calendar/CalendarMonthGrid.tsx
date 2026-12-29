@@ -1,7 +1,7 @@
-import { isSameDay, isSameMonth } from 'date-fns';
+import { isSameDay } from 'date-fns';
 import type { ProjectDetail } from '@/lib/api/endpoints/projects';
 import type { Issue } from '@/lib/api/endpoints/issues';
-import { toDateStr } from '@/utils/dates';
+import { dayOfMonth, startOfCalendarMonth, toDateStr } from '@/utils/dates';
 import { CalendarDayCell } from './CalendarDayCell';
 
 export function CalendarMonthGrid({
@@ -26,9 +26,10 @@ export function CalendarMonthGrid({
   onOpen: (id: number) => void;
   onQuickAdd?: (day: string, title: string) => Promise<void>;
 }) {
+  const monthStart = startOfCalendarMonth(cursor).getTime();
   return (
     <>
-      <div className="grid grid-cols-7 border-b pb-1 text-xs font-medium text-muted-foreground">
+      <div className="grid grid-cols-7 border-b border-divider py-1.5 text-xs font-medium text-subtle-foreground">
         {days.slice(0, 7).map((day) => (
           <div key={day.getDay()} className="truncate px-0.5 text-center sm:px-2 sm:text-start">
             {weekdayNames[day.getDay()]}
@@ -36,7 +37,7 @@ export function CalendarMonthGrid({
         ))}
       </div>
 
-      <div className="grid flex-1 grid-cols-7 grid-rows-6 overflow-hidden rounded-b-md border-x border-b">
+      <div className="grid flex-1 grid-cols-7 grid-rows-6 overflow-hidden">
         {days.map((day) => {
           const key = toDateStr(day);
           return (
@@ -44,8 +45,8 @@ export function CalendarMonthGrid({
               key={key}
               project={project}
               dateKey={key}
-              dayNumber={day.getDate()}
-              inMonth={isSameMonth(day, cursor)}
+              dayNumber={dayOfMonth(day)}
+              inMonth={startOfCalendarMonth(day).getTime() === monthStart}
               isToday={isSameDay(day, today)}
               issues={byDay.get(key) ?? []}
               dot={dot}

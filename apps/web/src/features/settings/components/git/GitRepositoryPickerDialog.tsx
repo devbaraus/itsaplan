@@ -5,14 +5,7 @@ import type { GitProviderConnection } from '@/lib/api/endpoints/git';
 import { useDebouncedValue } from '@/hooks/useDebouncedValue';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog';
+import Modal from '@/components/common/overlay/Modal';
 import { Input } from '@/components/ui/input';
 import {
   useAvailableGitRepositoriesQuery,
@@ -22,16 +15,18 @@ import {
 export default function GitRepositoryPickerDialog({
   projectKey,
   connection,
+  initialSearch = '',
   open,
   onOpenChange,
 }: {
   projectKey: string;
   connection: GitProviderConnection;
+  initialSearch?: string;
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }) {
   const t = useTranslations('settings.git');
-  const [search, setSearch] = useState('');
+  const [search, setSearch] = useState(initialSearch);
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const debouncedSearch = useDebouncedValue(search.trim(), 250);
   const repositoriesQuery = useAvailableGitRepositoriesQuery(
@@ -76,15 +71,32 @@ export default function GitRepositoryPickerDialog({
     }
   }
 
+  if (!open) return null;
+
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-xl">
-        <DialogHeader>
-          <DialogTitle>{t('nativeChooseRepositories')}</DialogTitle>
-          <DialogDescription>
-            {t('nativeChooseRepositoriesHint', { account: connection.accountLogin })}
-          </DialogDescription>
-        </DialogHeader>
+    <Modal
+      title={t('nativeChooseRepositories')}
+      description={t('nativeChooseRepositoriesHint', { account: connection.accountLogin })}
+      onClose={() => onOpenChange(false)}
+      wide
+      footer={
+        <>
+          <Button type="button" variant="ghost" onClick={() => onOpenChange(false)}>
+            {t('nativeCancel')}
+          </Button>
+          <Button
+            type="button"
+            disabled={selected.size === 0 || connect.isPending}
+            onClick={() => void submit()}
+          >
+            {connect.isPending
+              ? t('nativeConnecting')
+              : t('nativeConnectSelected', { count: selected.size })}
+          </Button>
+        </>
+      }
+    >
+      <div className="space-y-4">
         <Input
           value={search}
           onChange={(event) => setSearch(event.target.value)}
@@ -132,21 +144,7 @@ export default function GitRepositoryPickerDialog({
             </Button>
           )}
         </div>
-        <DialogFooter>
-          <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
-            {t('nativeCancel')}
-          </Button>
-          <Button
-            type="button"
-            disabled={selected.size === 0 || connect.isPending}
-            onClick={() => void submit()}
-          >
-            {connect.isPending
-              ? t('nativeConnecting')
-              : t('nativeConnectSelected', { count: selected.size })}
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+      </div>
+    </Modal>
   );
 }

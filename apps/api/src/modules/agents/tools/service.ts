@@ -1,16 +1,27 @@
 import { db, agentTool, agentToolLink, integrationCredential } from '@repo/db';
-import { and, eq, inArray, sql } from 'drizzle-orm';
-import { getTool, integrationDescriptors, type ToolConfig } from '@repo/agent-tools';
+import { and, desc, eq, inArray, or, sql } from 'drizzle-orm';
+import type { z } from 'zod';
+import {
+  getLockedTool,
+  getTool,
+  integrationDescriptors,
+  type ToolConfig,
+  type ToolEffect,
+  type ToolFile,
+} from '@repo/agent-tools';
 import { iso, HttpError, rethrowDuplicate } from '#shared/lib';
 import { decryptSecret } from '@repo/crypto';
+import { viewFileBytes } from '#modules/chat-attachments/service';
+import { holdToolCall } from '../approvals/gate';
 import { getCredentialById } from '../integrations/service';
+import { sourceKeyOf, toolSource, type SourceTool, type ToolCall } from './extension';
 
 // Data access for configured tools, shared by every project the team owns. A
 // configured tool binds a catalog tool (tool_key) to one integration_credential of the
-// team, or to none when its integration needs no credential. The secret lives on the
-// credential, so a row here carries no secret; the runtime decrypts the bound
-// credential at call time. The list DTO enriches a row with its integration and its
-// credential's label for display.
+// team, or to none when its integration needs no credential, or is a tool an extension
+// defines (./extension.ts). The secret lives on the credential, so a row here carries no
+// secret; the runtime decrypts the bound credential at call time. The list DTO names
+// each row and adds its integration and its credential's label for display.
 
 export interface AgentToolRow {
   id: number;
@@ -19,6 +30,14 @@ export interface AgentToolRow {
   credentialId: number | null;
   integrationKey: string;
   credentialLabel: string | null;
+  label: string;
+  description: string | null;
+  // The extension that defines it, null for a catalog tool.
+  source: string | null;
+  // False for a tool the instance does not have: its integration or its source is gone.
+  supported: boolean;
+  // What a call of it changes, null for a tool that only reads.
+  effect: ToolEffect | null;
   createdAt: string;
 }
 
@@ -32,19 +51,47 @@ const dtoColumns = {
   createdAt: agentTool.createdAt,
 };
 
-// A tool bound to no credential takes its integration from the catalog.
-function mapRow({
-  credentialIntegrationKey,
-  ...row
-}: Omit<AgentToolRow, 'integrationKey' | 'createdAt'> & {
+type StoredRow = {
+  id: number;
+  teamId: number;
+  toolKey: string;
+  credentialId: number | null;
   credentialIntegrationKey: string | null;
+  credentialLabel: string | null;
   createdAt: Date;
-}): AgentToolRow {
-  return {
-    ...row,
-    integrationKey: credentialIntegrationKey ?? getTool(row.toolKey)?.integration.key ?? '',
-    createdAt: iso(row.createdAt),
-  };
+};
+
+// The tools a source defines among the rows of one team.
+async function sourceTools(
+  teamId: number,
+  rows: { id: number; toolKey: string }[],
+): Promise<Map<number, SourceTool>> {
+  const source = toolSource();
+  const own = source ? rows.filter((r) => sourceKeyOf(r.toolKey) === source.key) : [];
+  if (!source || own.length === 0) return new Map();
+  return source.tools(teamId, own);
+}
+
+// A row the catalog does not know and no source defines keeps its key as its name. A
+// catalog tool bound to no credential takes its integration from the catalog. A tool of a
+// locked integration is named by its listing, and no agent gets it.
+async function describeRows(teamId: number, rows: StoredRow[]): Promise<AgentToolRow[]> {
+  const defined = await sourceTools(teamId, rows);
+  return rows.map(({ credentialIntegrationKey, ...row }) => {
+    const running = getTool(row.toolKey);
+    const catalog = running ?? getLockedTool(row.toolKey);
+    const sourced = defined.get(row.id);
+    return {
+      ...row,
+      integrationKey: credentialIntegrationKey ?? catalog?.integration.key ?? '',
+      label: catalog?.tool.label ?? sourced?.label ?? row.toolKey,
+      description: catalog?.tool.description ?? sourced?.description ?? null,
+      source: catalog ? null : sourceKeyOf(row.toolKey),
+      supported: !!running || !!sourced?.supported,
+      effect: running?.tool.effect ?? sourced?.effect ?? null,
+      createdAt: iso(row.createdAt),
+    };
+  });
 }
 
 function selectTools() {
@@ -64,37 +111,54 @@ function toolKeysMatching(search: string): string[] {
   );
 }
 
-// One page of the team's configured tools, by tool key, with how many match in all.
+// The tools of a group: an integration's catalog tools, or the tools a source defines.
+function inGroup(group: string) {
+  const integration = integrationDescriptors().find((i) => i.key === group);
+  return or(
+    inArray(agentTool.toolKey, integration?.tools.map((tool) => tool.key) ?? []),
+    sql`starts_with(${agentTool.toolKey}, ${`${group}:`})`,
+  );
+}
+
+// One page of the team's configured tools, newest first, with how many match in all.
 export async function listAgentTools(
   teamId: number,
   window: { limit: number; offset: number },
-  search?: string,
+  filter: { search?: string; groups?: string[] },
 ): Promise<{ items: AgentToolRow[]; total: number }> {
-  const term = search?.trim();
+  const term = filter.search?.trim();
+  const matching = term
+    ? [...toolKeysMatching(term), ...((await toolSource()?.search(teamId, term)) ?? [])]
+    : null;
   const where = and(
     eq(agentTool.teamId, teamId),
-    term ? inArray(agentTool.toolKey, toolKeysMatching(term)) : undefined,
+    matching ? inArray(agentTool.toolKey, matching) : undefined,
+    filter.groups ? or(...filter.groups.map(inGroup)) : undefined,
   );
   const [rows, counted] = await Promise.all([
-    selectTools().where(where).orderBy(agentTool.toolKey).limit(window.limit).offset(window.offset),
+    selectTools()
+      .where(where)
+      .orderBy(desc(agentTool.createdAt), desc(agentTool.id))
+      .limit(window.limit)
+      .offset(window.offset),
     db
       .select({ count: sql<number>`count(*)::int` })
       .from(agentTool)
       .where(where),
   ]);
-  return { items: rows.map(mapRow), total: counted[0]?.count ?? 0 };
+  return { items: await describeRows(teamId, rows), total: counted[0]?.count ?? 0 };
 }
 
 // The whole list, by tool key. What the picker that enables tools on an agent and the
 // dialog that adds one read.
 export async function listAgentToolOptions(teamId: number): Promise<AgentToolRow[]> {
   const rows = await selectTools().where(eq(agentTool.teamId, teamId)).orderBy(agentTool.toolKey);
-  return rows.map(mapRow);
+  return describeRows(teamId, rows);
 }
 
 async function getAgentToolById(id: number, teamId: number): Promise<AgentToolRow | null> {
   const rows = await selectTools().where(and(eq(agentTool.id, id), eq(agentTool.teamId, teamId)));
-  return rows[0] ? mapRow(rows[0]) : null;
+  return rows[0] ? (await describeRows(teamId, rows))[0] : null;
 }
 
 export interface NewAgentToolInput {
@@ -109,19 +173,20 @@ export async function createAgentTool(
   const tool = getTool(input.toolKey);
   if (!tool) throw new HttpError(400, `Unknown tool: ${input.toolKey}`);
   const credentialId = input.credentialId ?? null;
-  if (tool.integration.credentialSchema.length === 0) {
-    if (credentialId !== null) {
-      throw new HttpError(400, `${tool.integration.label} tools take no credential.`);
+  const { integration } = tool;
+  if (credentialId === null) {
+    if (integration.credentialSchema.length > 0 && !integration.credentialOptional) {
+      throw new HttpError(400, `This tool needs a ${integration.label} credential.`);
     }
-  } else if (credentialId === null) {
-    throw new HttpError(400, `This tool needs a ${tool.integration.label} credential.`);
+  } else if (integration.credentialSchema.length === 0) {
+    throw new HttpError(400, `${integration.label} tools take no credential.`);
   } else {
     const credential = await getCredentialById(credentialId, teamId);
     if (!credential) throw new HttpError(400, 'Credential not found');
-    if (credential.integrationKey !== tool.integration.key) {
+    if (credential.integrationKey !== integration.key) {
       throw new HttpError(
         400,
-        `This tool needs a ${tool.integration.label} credential, not ${credential.integrationKey}.`,
+        `This tool needs a ${integration.label} credential, not ${credential.integrationKey}.`,
       );
     }
   }
@@ -145,9 +210,9 @@ export async function deleteAgentTool(id: number, teamId: number): Promise<boole
   return deleted.length > 0;
 }
 
-// The configured tools enabled on an agent, as DTOs (no secret). Used by the agent
-// editor.
-export async function listAgentToolLinks(agentId: number): Promise<AgentToolRow[]> {
+// The configured tools enabled on an agent of the team, as DTOs (no secret). Used by the
+// agent editor.
+export async function listAgentToolLinks(agentId: number, teamId: number): Promise<AgentToolRow[]> {
   const rows = await db
     .select(dtoColumns)
     .from(agentToolLink)
@@ -155,11 +220,11 @@ export async function listAgentToolLinks(agentId: number): Promise<AgentToolRow[
     .leftJoin(integrationCredential, eq(integrationCredential.id, agentTool.credentialId))
     .where(eq(agentToolLink.agentId, agentId))
     .orderBy(agentTool.toolKey);
-  return rows.map(mapRow);
+  return describeRows(teamId, rows);
 }
 
-// The decrypted tools enabled on an agent, for the runtime to build tools: each tool's
-// key and its bound credential. Not exposed over HTTP.
+// The decrypted tools enabled on an agent: each tool's key and its bound credential.
+// Not exposed over HTTP.
 export async function listAgentToolsForRun(
   agentId: number,
 ): Promise<{ id: number; toolKey: string; credential: ToolConfig }[]> {
@@ -174,7 +239,8 @@ export async function listAgentToolsForRun(
     .from(agentToolLink)
     .innerJoin(agentTool, eq(agentTool.id, agentToolLink.agentToolId))
     .leftJoin(integrationCredential, eq(integrationCredential.id, agentTool.credentialId))
-    .where(eq(agentToolLink.agentId, agentId));
+    .where(eq(agentToolLink.agentId, agentId))
+    .orderBy(agentTool.id);
   return rows.map(({ id, toolKey, ciphertext, iv, authTag }) => ({
     id,
     toolKey,
@@ -183,6 +249,98 @@ export async function listAgentToolsForRun(
         ? (JSON.parse(decryptSecret({ ciphertext, iv, authTag })) as ToolConfig)
         : {},
   }));
+}
+
+// A configured tool an agent can call, with its credential bound. One with `images`
+// answers as view_attachment does, with the images the model is shown as images. `run` stops a
+// call a person has to approve first (approvals/gate.ts); `runApproved` carries it out.
+export interface RunnableTool {
+  id: number;
+  name: string;
+  description: string;
+  inputSchema: z.ZodType;
+  images?: boolean;
+  run: (input: Record<string, unknown>) => Promise<unknown>;
+  runApproved: (input: Record<string, unknown>) => Promise<unknown>;
+}
+
+// The tools enabled on an agent that the instance can run, for its runs and chat answers
+// and for an external agent over MCP, with the run it works in or the MCP request it called
+// them in. A tool enabled more than once, bound to different credentials, takes the
+// configured tool's id after its name on each copy.
+export async function agentToolSet(
+  agent: { id: number; teamId: number },
+  context: Pick<ToolCall, 'runId' | 'request'> = {},
+): Promise<RunnableTool[]> {
+  const rows = await listAgentToolsForRun(agent.id);
+  const defined = await sourceTools(agent.teamId, rows);
+  type Runnable = Omit<RunnableTool, 'run'> & {
+    action: string;
+    title: string;
+    effect?: ToolEffect;
+  };
+  const tools: Runnable[] = [];
+  for (const row of rows) {
+    const catalog = getTool(row.toolKey);
+    const sourced = defined.get(row.id);
+    const { id, toolKey: action } = row;
+    if (catalog) {
+      const { tool } = catalog;
+      tools.push({
+        id,
+        action,
+        title: tool.label,
+        effect: tool.effect,
+        name: tool.key,
+        description: tool.description,
+        inputSchema: tool.inputSchema,
+        images: tool.returnsFile,
+        runApproved: async (input) => {
+          const result = await tool.execute(row.credential, input);
+          return tool.returnsFile ? viewFileBytes(result as ToolFile) : result;
+        },
+      });
+    } else if (sourced?.supported) {
+      tools.push({
+        id,
+        action,
+        title: sourced.label,
+        effect: sourced.effect,
+        name: sourced.name,
+        description: sourced.description,
+        inputSchema: sourced.inputSchema,
+        runApproved: (input) =>
+          sourced.execute(input, {
+            ...context,
+            agentId: agent.id,
+            teamId: agent.teamId,
+            credential: row.credential,
+          }),
+      });
+    }
+  }
+  const counts = new Map<string, number>();
+  for (const tool of tools) counts.set(tool.name, (counts.get(tool.name) ?? 0) + 1);
+  // A suffixed name can be one another tool has: the later of the two is left out.
+  const used = new Set<string>();
+  return tools.flatMap(({ action, title, effect, ...tool }) => {
+    const name = counts.get(tool.name)! > 1 ? `${tool.name}_${tool.id}` : tool.name;
+    if (used.has(name)) return [];
+    used.add(name);
+    const run = async (input: Record<string, unknown>) => {
+      await holdToolCall({
+        agent,
+        action,
+        title,
+        effect,
+        tool: name,
+        agentToolId: tool.id,
+        args: input,
+      });
+      return tool.runApproved(input);
+    };
+    return [{ ...tool, name, run }];
+  });
 }
 
 // Unknown ids and ids from another team are ignored, not rejected.

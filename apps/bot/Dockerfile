@@ -16,6 +16,7 @@ COPY packages/db/package.json ./packages/db/
 COPY packages/auth/package.json ./packages/auth/
 COPY packages/agent-tools/package.json ./packages/agent-tools/
 COPY packages/crypto/package.json ./packages/crypto/
+COPY packages/editor/package.json ./packages/editor/
 COPY packages/mailer/package.json ./packages/mailer/
 COPY packages/net/package.json ./packages/net/
 COPY packages/storage/package.json ./packages/storage/
@@ -34,6 +35,6 @@ ENV NODE_ENV=production
 COPY --from=install /app ./
 COPY . .
 
-# No migrations: the api owns them. The bot reads the instance bot token and writes
-# account links through @repo/db, so it needs the database to be reachable.
+# No migrations: the api owns them. The bot reads the bot tokens and writes account
+# links through @repo/db, so it needs the database to be reachable.
 CMD ["bun", "run", "apps/bot/src/index.ts"]

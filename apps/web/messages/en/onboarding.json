@@ -1,15 +1,15 @@
 {
-  "label": "Welcome to It's a Plan",
+  "label": "Welcome to {app}",
   "goTo": "Go to slide {number}",
   "next": "Next",
   "start": "Get started",
   "getInPro": "Get it in Pro",
-  "proNote": "Available in Cloud and Self-hosted Pro.",
+  "proNote": "Available in It's a Plan Pro.",
   "replay": "Open the product tour",
   "slides": {
     "dashboards": {
       "title": "Build your own dashboards",
-      "body": "Make a dashboard for each thing you track and pick its widgets: issue counts, breakdowns, burn-up, throughput, activity and agent runs."
+      "body": "Make a dashboard for each thing you track and pick its widgets: issue counts, breakdowns, burn-up, throughput, activity and agent sessions."
     },
     "workItems": {
       "title": "Every task is an issue",
@@ -28,8 +28,8 @@
       "body": "Keep specs and decisions in documents. Link them to issues and initiatives, discuss them in comments and restore any earlier revision."
     },
     "notes": {
-      "title": "Sketch ideas on a board",
-      "body": "A note board is a freeform canvas for sticky notes. Keep a board to yourself or share it with the project."
+      "title": "Sketch ideas on a canvas",
+      "body": "A canvas is a freeform space for sticky notes. Keep a canvas to yourself or share it with the project."
     },
     "agents": {
       "title": "Hand work to an AI agent",
@@ -52,12 +52,12 @@
     "budgets": {
       "name": "AI budgets",
       "title": "Cap what agents spend",
-      "body": "Set a limit on model spending for the whole workspace, a team, a project or each person, per day, week or month. Once a budget is spent, agents start no new runs."
+      "body": "Set a limit on model spending for the whole workspace, a team, a project or each person, per day, week or month. Once a budget is spent, agents start no new sessions."
     },
     "analytics": {
       "name": "AI analytics",
       "title": "See where agent time and money go",
-      "body": "Break agent runs down by person, trigger, schedule and workflow, with run time and the tool calls that failed."
+      "body": "Break agent sessions down by person, trigger, schedule and workflow, with session time and the tool calls that failed."
     },
     "audit": {
       "name": "Audit log",
@@ -103,7 +103,7 @@
       "everyMonday": "Every Monday at {time}",
       "reviewFix": "Review the fix",
       "entersState": "An issue enters {state}",
-      "runHistory": "Run history",
+      "runHistory": "Session history",
       "running": "running",
       "triageBugs": "Triage bug reports",
       "when": "When",
@@ -158,7 +158,7 @@
       "spentOf": "{spent} of {limit}",
       "thisMonth": "This month",
       "ofLimit": "of {limit} spent",
-      "refused": "Run refused",
+      "refused": "Session refused",
       "spent": "Budget spent"
     },
     "analytics": {
@@ -172,8 +172,8 @@
         "issueEvent": "Issue event",
         "workflow": "Workflow"
       },
-      "total": "{cost} · {count, plural, one {# run} other {# runs}}",
-      "runTime": "Run time",
+      "total": "{cost} · {count, plural, one {# session} other {# sessions}}",
+      "runTime": "Session time",
       "byPerson": "By person"
     },
     "audit": {
@@ -192,6 +192,16 @@
         "requireSso": "Turned on Require SSO"
       },
       "denied": "Denied"
+    }
+  },
+  "showcase": {
+    "title": "Add your company to the list",
+    "body": "Send your logo, website and a few words about how your team works in It's a Plan. We review each request, and you can take the logo down at any time.",
+    "open": "Add my company",
+    "dismiss": "No thanks",
+    "art": {
+      "heading": "Who uses It's a Plan",
+      "yourLogo": "Your logo"
     }
   }
 }

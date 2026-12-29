@@ -1,5 +1,5 @@
 import { t } from 'elysia';
-import { TEAM_SLUG_PATTERN } from '@repo/db';
+import { SLUG_PATTERN } from '@repo/db';
 import { pageQueryFields, pageResponse } from '#shared/pagination';
 import { PermissionMatrixSchema } from '#shared/permissions';
 import { AccessViaSchema } from '#shared/workspace-roles';
@@ -22,10 +22,10 @@ export const setTeamMemberRoleBody = t.Object({
 const teamName = t.String({ minLength: 1, maxLength: 60 });
 
 const teamSlug = t.String({
-  pattern: TEAM_SLUG_PATTERN,
+  pattern: SLUG_PATTERN,
   description:
     "The team's segment in web URLs: lower-case letters, digits and hyphens, " +
-    'starting with a letter, 2 to 40 characters.',
+    'starting with a letter, 2 to 40 characters. No other team or workspace may have it.',
 });
 
 export const createTeamBody = t.Object({
@@ -41,13 +41,28 @@ export const updateTeamBody = t.Partial(t.Object({ name: teamName, slug: teamSlu
 export const TeamResponse = t.Object({
   id: t.Number(),
   workspaceId: t.Number(),
+  workspaceSlug: t.String({ description: 'The slug of the workspace that holds the team.' }),
   name: t.String(),
   slug: t.Nullable(t.String()),
+  previousSlug: t.Nullable(t.String(), {
+    description: 'The slug before the last change. Web paths with it lead to the current one.',
+  }),
+  image: t.Nullable(t.String()),
   ref: t.String({ description: 'How web URLs name the team: its slug, or its id without one.' }),
   mcpEnabled: t.Boolean({
     description:
       'Whether the team is reachable over MCP. Off closes its own resources and every ' +
       'project it owns.',
+  }),
+  teamCycles: t.Boolean({
+    description:
+      'Whether the team plans in team cycles, which take issues of any of its projects, ' +
+      'instead of cycles of each project.',
+  }),
+  ownNotificationSettings: t.Boolean({
+    description:
+      'Whether the team sends notifications through settings of its own instead of those of ' +
+      'its workspace.',
   }),
   role: t.Union(
     [t.Literal('owner'), t.Literal('manager'), t.Literal('member'), t.Literal('agent')],
@@ -72,6 +87,12 @@ export const TeamResponse = t.Object({
   agentCount: t.Number({ description: 'How many AI agents the team owns.' }),
   skillCount: t.Number({ description: 'How many agent skills the team library holds.' }),
   toolCount: t.Number({ description: 'How many configured tools the team holds.' }),
+  pageCount: t.Number({
+    description: "How many pages the team's own Docs hold. 0 unless you own the team.",
+  }),
+  privatePageCount: t.Number({
+    description: 'How many of those pages are private. 0 unless you own the team.',
+  }),
   createdAt: t.String(),
 });
 
@@ -155,22 +176,42 @@ export const TeamProjectOptionListResponse = t.Array(
   }),
 );
 
+export const TeamMemberProjectListResponse = t.Array(
+  t.Object({
+    id: t.Number(),
+    key: t.String(),
+    ref: t.String({ description: "'<teamRef>.<key>': how routes name the project." }),
+    name: t.String(),
+    archivedAt: t.Nullable(t.String()),
+    membership: t.Nullable(
+      t.Object({
+        role: t.Union([t.Literal('owner'), t.Literal('member')]),
+        roleId: t.Nullable(t.Number()),
+        roleName: t.Nullable(t.String()),
+        source: t.Union([t.Literal('invite'), t.Literal('scim')]),
+        isLastOwner: t.Boolean({
+          description: "The project's only owner can be neither demoted nor removed.",
+        }),
+      }),
+      { description: 'Null while the member is not in the project.' },
+    ),
+  }),
+);
+
 // One project the team owns: how its issues stand, and where the reader stands in it.
 export const TeamProjectDetailResponse = t.Object({
   lastActivityAt: t.Nullable(t.String()),
-  stats: StatsDto,
-  viewer: t.Nullable(
-    t.Object({
+  stats: t.Nullable(StatsDto),
+  viewer: t.Object(
+    {
       role: t.Union([t.Literal('owner'), t.Literal('member')]),
       via: AccessViaSchema,
       source: t.Union([t.Literal('invite'), t.Literal('scim')], {
         description: "A provisioned membership is the identity provider's: it cannot be left.",
       }),
       permissions: PermissionMatrixSchema,
-    }),
-    {
-      description: "The reader's own membership in the project, null when they only run the team.",
     },
+    { description: "The reader's own access to the project." },
   ),
 });
 

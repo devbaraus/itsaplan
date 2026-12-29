@@ -1,6 +1,7 @@
 import type { Permission } from '#shared/guards';
 import type { McpApp } from './types';
 import { outputSchema, type McpOutputSchema } from './result';
+import { VIEW, viewArgument, withCompact } from './compact';
 
 // Turns the assembled app's routes into MCP tool descriptors. A route opts in by
 // carrying an `x-mcp` extension in its OpenAPI `detail` (see mcpTool). The route's
@@ -9,8 +10,7 @@ import { outputSchema, type McpOutputSchema } from './result';
 // so validation, permissions, and the error model are reused, never duplicated.
 
 // The JSON Schema an MCP client receives for a tool's arguments. TypeBox emits
-// JSON Schema, so the route schemas are merged into this shape as they are, except
-// for the bare `nullable` (see withoutBareNullable).
+// JSON Schema, so the route schemas are merged into this shape and normalized by mcpField.
 export interface McpInputSchema {
   type: 'object';
   properties: Record<string, unknown>;
@@ -21,10 +21,17 @@ export interface McpInputSchema {
 // whether a call needs the user's confirmation before it runs. Hints, not
 // guarantees: the route's guard is still what actually enforces anything.
 export interface McpToolAnnotations {
+  title?: string;
   readOnlyHint?: boolean;
   destructiveHint?: boolean;
   idempotentHint?: boolean;
   openWorldHint?: boolean;
+}
+
+// What a route states about its tool where the HTTP method does not say it.
+export interface McpToolHints extends Omit<McpToolAnnotations, 'title'> {
+  // Whether a write only adds data. By default a POST does and any other method does not.
+  additive?: boolean;
 }
 
 export interface McpRouteTool {
@@ -41,8 +48,13 @@ export interface McpRouteTool {
   inputSchema: McpInputSchema;
   outputSchema: McpOutputSchema;
   annotations: McpToolAnnotations;
+  // The execute tool that runs it in catalog mode. Not read from destructiveHint, which is
+  // also true for an edit: 'destructive' is only a tool that deletes or revokes.
+  tier: 'read' | 'write' | 'destructive';
   // Set by mcpImageTool.
   images: boolean;
+  // Set by mcpCompactTool: the fields of the compact result.
+  compact: readonly string[] | null;
   // The cell of the role matrix the route's guard asserts, published by the guard as
   // `x-permission` on the route's detail. Absent on a route that asks only for
   // project membership.
@@ -60,20 +72,32 @@ export interface McpRouteTool {
 //
 //   detail: { ...mcpTool("regenerate_ai_agent_key", { destructiveHint: true }) }
 //
+// A POST that changes existing data without deleting any takes `additive: false`.
+//
 // `x-mcp` is an OpenAPI extension key, so it rides along in the route's detail,
 // is read back from app.routes by generateRouteTools, and does not show up as a
 // real field in the REST/OpenAPI docs.
 export function mcpTool(
   tool: string,
-  annotations?: McpToolAnnotations,
-): { 'x-mcp': { tool: string; annotations?: McpToolAnnotations } } {
-  return { 'x-mcp': { tool, annotations } };
+  hints?: McpToolHints,
+): { 'x-mcp': { tool: string; hints?: McpToolHints } } {
+  return { 'x-mcp': { tool, hints } };
 }
 
 // Marks a route answering in the shape of ViewAttachmentsResponse as an MCP tool whose images
 // reach the model as image content, not as base64 text.
 export function mcpImageTool(tool: string): { 'x-mcp': { tool: string; images: true } } {
   return { 'x-mcp': { tool, images: true } };
+}
+
+// Marks a route as an MCP tool that answers with only `fields` of its response, each row of
+// a list cut the same way, unless the call sets `view: "full"` (compact.ts).
+export function mcpCompactTool(
+  tool: string,
+  fields: readonly string[],
+  hints?: McpToolHints,
+): { 'x-mcp': { tool: string; compact: readonly string[]; hints?: McpToolHints } } {
+  return { 'x-mcp': { tool, compact: fields, hints } };
 }
 
 export interface ViewedAttachments {
@@ -96,6 +120,12 @@ function methodAnnotations(method: string): McpToolAnnotations {
     default:
       return { readOnlyHint: false, destructiveHint: false, idempotentHint: false };
   }
+}
+
+// destructiveHint is read first: a tool carrying both hints is run as destructive.
+function tierOf(hints: McpToolAnnotations): McpRouteTool['tier'] {
+  if (hints.destructiveHint) return 'destructive';
+  return hints.readOnlyHint ? 'read' : 'write';
 }
 
 export function withoutFields(schema: McpInputSchema, names: string[]): McpInputSchema {
@@ -124,28 +154,128 @@ interface SchemaShape {
   oneOf?: SchemaShape[];
 }
 
+export function isSchemaObject(node: unknown): node is Record<string, unknown> {
+  return typeof node === 'object' && node !== null && !Array.isArray(node);
+}
+
+function isNumericStringBranch(node: unknown): boolean {
+  if (!isSchemaObject(node)) return false;
+  if (node.type !== 'string') return false;
+  if (node.format !== 'numeric' && node.format !== 'integer') return false;
+  for (const key of Object.keys(node)) {
+    if (key !== 'type' && key !== 'format' && key !== 'default') return false;
+  }
+  return !('default' in node) || node.default === 0;
+}
+
+function isNumericBranch(node: unknown): node is Record<string, unknown> {
+  return (
+    isSchemaObject(node) &&
+    (node.type === 'number' || node.type === 'integer') &&
+    !('anyOf' in node) &&
+    !('oneOf' in node)
+  );
+}
+
+function isStringConstBranch(node: unknown): node is { type: 'string'; const: string } {
+  if (!isSchemaObject(node)) return false;
+  if (node.type !== 'string' || typeof node.const !== 'string') return false;
+  for (const key of Object.keys(node)) {
+    if (key !== 'type' && key !== 'const') return false;
+  }
+  return true;
+}
+
+function isNullBranch(node: unknown): boolean {
+  return isSchemaObject(node) && node.type === 'null' && Object.keys(node).length === 1;
+}
+
+// Numeric unions collapse because dispatch.ts stringifies path and query args and JSON
+// bodies accept numbers. Nullable unions collapse only when the non-null branch has a
+// single type without `enum` or `const`, because Ajv rejects `null` against those.
+function collapseUnion(out: Record<string, unknown>): Record<string, unknown> {
+  const branches = out.anyOf;
+  if (!Array.isArray(branches) || branches.length === 0) return out;
+
+  if (branches.length === 2) {
+    const [first, second] = branches;
+    let numberBranch: Record<string, unknown> | null = null;
+    if (isNumericStringBranch(first) && isNumericBranch(second)) {
+      numberBranch = second;
+    } else if (isNumericStringBranch(second) && isNumericBranch(first)) {
+      numberBranch = first;
+    }
+    if (numberBranch) {
+      const { anyOf: _anyOf, ...rest } = out;
+      return { ...rest, ...numberBranch };
+    }
+  }
+
+  if (branches.every(isStringConstBranch)) {
+    const { anyOf: _anyOf, ...rest } = out;
+    return { ...rest, type: 'string', enum: branches.map((b) => b.const) };
+  }
+
+  if (branches.length === 2) {
+    const [first, second] = branches;
+    let nonNull: Record<string, unknown> | null = null;
+    if (isNullBranch(first) && isSchemaObject(second)) {
+      nonNull = second;
+    } else if (isNullBranch(second) && isSchemaObject(first)) {
+      nonNull = first;
+    }
+    if (
+      nonNull &&
+      typeof nonNull.type === 'string' &&
+      nonNull.type !== 'null' &&
+      !('enum' in nonNull) &&
+      !('const' in nonNull)
+    ) {
+      const { anyOf: _anyOf, ...rest } = out;
+      return { ...nonNull, ...rest, nullable: true };
+    }
+  }
+
+  return out;
+}
+
 // t.Nullable() adds OpenAPI's `nullable: true` beside an anyOf that already holds the
 // `{ type: 'null' }` branch. Ajv, which MCP clients use to check arguments, refuses
-// `nullable` without a `type` and so rejects the whole tool. Without a `type` the keyword
-// changes nothing a validator accepts, so it is dropped there.
-function withoutBareNullable(node: unknown): unknown {
-  if (Array.isArray(node)) return node.map(withoutBareNullable);
-  if (typeof node !== 'object' || node === null) return node;
-  const schema = node as Record<string, unknown>;
+// `nullable` without a `type` and so rejects the whole tool, so it is dropped there.
+//
+// t.Numeric() and t.Integer() are a union of a numeric string with `default: 0` and a
+// number that carries the field's options again. A client reads that 0 as the field's
+// default, and the model reads the description twice. So the string branch loses its
+// default, and a union branch loses the description the union already carries.
+//
+// Vertex AI and Gemini read parameters as the OpenAPI 3.0 subset and refuse a schema
+// whose keywords sit beside an untyped anyOf, so collapseUnion reduces single-type
+// unions to a typed schema.
+function mcpField(node: unknown, unionDescription?: unknown): unknown {
+  if (Array.isArray(node)) return node.map((branch) => mcpField(branch, unionDescription));
+  if (!isSchemaObject(node)) return node;
+  const numericString =
+    node.type === 'string' && (node.format === 'numeric' || node.format === 'integer');
   const out: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(schema)) {
-    if (key === 'nullable' && !('type' in schema)) continue;
-    if (key === 'properties' && typeof value === 'object' && value !== null) {
+  for (const [key, value] of Object.entries(node)) {
+    // t.UnionEnum() sets `default: undefined`, which is not JSON.
+    if (value === undefined) continue;
+    if (key === 'nullable' && !('type' in node)) continue;
+    if (key === 'description' && value === unionDescription) continue;
+    if (key === 'default' && numericString && value === 0) continue;
+    if ((key === 'properties' || key === 'patternProperties') && isSchemaObject(value)) {
       out[key] = Object.fromEntries(
-        Object.entries(value).map(([name, field]) => [name, withoutBareNullable(field)]),
+        Object.entries(value).map(([name, field]) => [name, mcpField(field)]),
       );
-    } else if (['items', 'additionalProperties', 'not', 'anyOf', 'oneOf', 'allOf'].includes(key)) {
-      out[key] = withoutBareNullable(value);
+    } else if (['anyOf', 'oneOf', 'allOf'].includes(key)) {
+      out[key] = mcpField(value, node.description ?? unionDescription);
+    } else if (['items', 'additionalProperties', 'not'].includes(key)) {
+      out[key] = mcpField(value);
     } else {
       out[key] = value;
     }
   }
-  return out;
+  return collapseUnion(out);
 }
 
 function mergeInputSchema(hooks: Record<string, unknown>, pathParams: string[]): McpInputSchema {
@@ -163,7 +293,7 @@ function mergeInputSchema(hooks: Record<string, unknown>, pathParams: string[]):
     for (const part of parts) {
       if (!part.properties) continue;
       for (const [name, field] of Object.entries(part.properties)) {
-        properties[name] = withoutBareNullable(field);
+        properties[name] = mcpField(field);
       }
       const names = Array.isArray(part.required) ? (part.required as string[]) : [];
       common = common === null ? names : common.filter((n) => names.includes(n));
@@ -172,7 +302,7 @@ function mergeInputSchema(hooks: Record<string, unknown>, pathParams: string[]):
   }
   for (const name of pathParams) {
     if (!(name in properties)) {
-      properties[name] = { type: 'string', description: `Path parameter '${name}'.` };
+      properties[name] = { type: 'string' };
     }
     required.push(name);
   }
@@ -202,13 +332,30 @@ function generateRouteTools(app: McpApp): McpRouteTool[] {
       | {
           summary?: string;
           description?: string;
-          'x-mcp'?: { tool?: string; annotations?: McpToolAnnotations; images?: boolean };
+          'x-mcp'?: {
+            tool?: string;
+            hints?: McpToolHints;
+            images?: boolean;
+            compact?: readonly string[];
+          };
           'x-permission'?: Permission;
         }
       | undefined;
     const tool = detail?.['x-mcp']?.tool;
     if (!tool) continue;
     const pathParams = extractPathParams(route.path);
+    const compact = detail?.['x-mcp']?.compact ?? null;
+    const inputSchema = mergeInputSchema(hooks, pathParams);
+    if (compact) {
+      if (VIEW in inputSchema.properties) throw new Error(`${tool} has its own ${VIEW} argument`);
+      inputSchema.properties[VIEW] = viewArgument(compact);
+    }
+    const output = outputSchema(hooks.response);
+    const { additive = route.method === 'POST', ...declared } = detail?.['x-mcp']?.hints ?? {};
+    // Every tool acts on this tracker's own data and reaches nothing outside it,
+    // so openWorldHint is false throughout; the route may still override it.
+    const hints = { ...methodAnnotations(route.method), openWorldHint: false, ...declared };
+    const tier = tierOf(hints);
     tools.push({
       name: tool,
       // The MCP tool description is the full text an LLM reads to pick a tool.
@@ -219,16 +366,17 @@ function generateRouteTools(app: McpApp): McpRouteTool[] {
       path: route.path,
       pathParams,
       hasBody: hooks.body != null,
-      inputSchema: mergeInputSchema(hooks, pathParams),
-      outputSchema: outputSchema(hooks.response),
+      inputSchema,
+      outputSchema: compact ? withCompact(output, compact) : output,
       permission: detail?.['x-permission'],
       images: detail?.['x-mcp']?.images === true,
-      // Every tool acts on this tracker's own data and reaches nothing outside it,
-      // so openWorldHint is false throughout; the route may still override it.
+      compact,
+      tier,
+      // MCP defines a write with destructiveHint false as one that only adds data.
       annotations: {
-        ...methodAnnotations(route.method),
-        openWorldHint: false,
-        ...detail?.['x-mcp']?.annotations,
+        title: detail?.summary ?? tool,
+        ...hints,
+        destructiveHint: tier === 'destructive' || (tier === 'write' && !additive),
       },
     });
   }

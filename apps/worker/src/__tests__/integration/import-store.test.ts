@@ -2,11 +2,15 @@ import { describe, it, expect, afterEach } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import {
   db,
+  userPreference,
   team,
   workspace,
   project,
   projectColumn,
+  cycle,
   issue,
+  issueStatus,
+  issueCycle,
   issueAttachment,
   issueLink,
   initiative,
@@ -17,8 +21,10 @@ import {
   setSetting,
   STORAGE_SETTING_KEY,
   type StorageSettings,
+  projectTeamId,
+  projectWorkspaceId,
 } from '@repo/db';
-import { eq } from 'drizzle-orm';
+import { eq, inArray } from 'drizzle-orm';
 import { encryptSecret } from '@repo/crypto';
 import { getObject } from '@repo/storage';
 import { importSourceNames, readerForJob, sourceProjectKeyForJob } from '../../import-sources';
@@ -29,6 +35,7 @@ import {
   claimDueImportJobs,
   decryptImportCredential,
   createLocalStateAndRecord,
+  createLocalCycleAndRecord,
   createLocalIssueAndRecord,
   createLocalAttachmentAndRecord,
   importedAttachmentPaths,
@@ -40,6 +47,9 @@ import {
   setIssueParentIfUnset,
   type NewLocalIssue,
 } from '../../import-store';
+import { ImportLogBuffer } from '../../import-log';
+
+const log = new ImportLogBuffer();
 
 // Nothing here calls resetDb (the worker has no api to reset for), so every
 // helper below makes its own isolated team/project/user with a random key,
@@ -48,7 +58,7 @@ import {
 async function makeProject(): Promise<{ projectId: number; columnId: number; userId: string }> {
   const [ws] = await db
     .insert(workspace)
-    .values({ name: 'Importers' })
+    .values({ name: 'Importers', slug: `importers-${crypto.randomUUID()}` })
     .returning({ id: workspace.id });
   const [teamRow] = await db
     .insert(team)
@@ -119,6 +129,18 @@ describe('claimDueImportJobs', () => {
     const [row] = await db.select().from(importJob).where(eq(importJob.id, jobId));
     expect(row!.lastError).toBeNull();
     expect(row!.nextAttemptAt.getTime()).toBeGreaterThan(Date.now());
+  });
+
+  it('gives the job the time zone of who started it, UTC when they saved none', async () => {
+    const saved = await makeProject();
+    await db.insert(userPreference).values({ userId: saved.userId, timezone: 'Asia/Tokyo' });
+    const unsaved = await makeProject();
+    const savedJob = await makeImportJob(saved.projectId, saved.userId);
+    const unsavedJob = await makeImportJob(unsaved.projectId, unsaved.userId);
+
+    const claimed = await claimDueImportJobs(importSourceNames(), 1000);
+    expect(claimed.find((j) => j.id === savedJob)!.timezone).toBe('Asia/Tokyo');
+    expect(claimed.find((j) => j.id === unsavedJob)!.timezone).toBe('UTC');
   });
 
   it('leaves a job of a source this build does not read to a worker that reads it', async () => {
@@ -301,7 +323,7 @@ describe('decryptImportCredential', () => {
     expect(job).toMatchObject({ source: 'plane', phase: 'create', cursor: { lastRecordId: 41 } });
     const decrypted = decryptImportCredential(job!);
     expect(decrypted).toEqual(credential);
-    expect(readerForJob(job!, decrypted)).toBeInstanceOf(PlaneReader);
+    expect(readerForJob(job!, decrypted, log)).toBeInstanceOf(PlaneReader);
     expect(sourceProjectKeyForJob(job!)).toBe('ROOMS');
   });
 });
@@ -343,6 +365,76 @@ describe('createLocalStateAndRecord', () => {
   });
 });
 
+describe('createLocalCycleAndRecord', () => {
+  const sprint = (name: string) => ({
+    sourceId: `plane-cycle-${randomUUID()}`,
+    name,
+    startDate: '2024-03-04',
+    endDate: '2024-03-15',
+  });
+
+  it('creates a cycle of the project, then reuses it by name', async () => {
+    const { projectId, userId } = await makeProject();
+    const jobId = await makeImportJob(projectId, userId);
+    const made = await createLocalCycleAndRecord(jobId, 'plane-cycle-1', projectId, sprint('S1'));
+    const again = await createLocalCycleAndRecord(jobId, 'plane-cycle-2', projectId, sprint('S1'));
+    expect(again).toEqual(made);
+    const [row] = await db.select().from(cycle).where(eq(cycle.id, made!.id));
+    expect(row).toMatchObject({ projectId, teamId: null, name: 'S1' });
+  });
+
+  it('joins a cycle the project already runs in those days, up to the day it was finished', async () => {
+    const { projectId, userId } = await makeProject();
+    const [own] = await db
+      .insert(cycle)
+      .values({ projectId, name: 'Own', startDate: '2024-03-01', endDate: '2024-03-10' })
+      .returning({ id: cycle.id });
+    const jobId = await makeImportJob(projectId, userId);
+
+    expect(await createLocalCycleAndRecord(jobId, 'c1', projectId, sprint('S1'))).toEqual({
+      id: own!.id,
+      parallelTo: 'Own',
+    });
+    expect((await findImportRecord(jobId, 'cycle', 'c1'))!.localId).toBe(own!.id);
+
+    await db
+      .update(cycle)
+      .set({ completedAt: new Date('2024-03-04T12:00:00Z') })
+      .where(eq(cycle.id, own!.id));
+    const made = await createLocalCycleAndRecord(jobId, 'c2', projectId, sprint('S2'));
+    expect(made).toMatchObject({ parallelTo: null });
+    const [row] = await db.select().from(cycle).where(eq(cycle.id, made!.id));
+    expect(row).toMatchObject({ startDate: '2024-03-04', endDate: '2024-03-15' });
+  });
+
+  it("joins the team's unfinished cycle of the same name and creates none in team mode", async () => {
+    const { projectId, userId } = await makeProject();
+    const teamId = await projectTeamId(projectId);
+    await db.update(team).set({ teamCycles: true }).where(eq(team.id, teamId!));
+    const [running] = await db
+      .insert(cycle)
+      .values({ teamId, name: 'Now', startDate: '2024-01-01', endDate: '2999-12-31' })
+      .returning({ id: cycle.id });
+    await db
+      .insert(cycle)
+      .values({ teamId, name: 'Past', startDate: '2024-01-01', endDate: '2024-01-14' });
+    const jobId = await makeImportJob(projectId, userId);
+
+    expect(
+      await createLocalCycleAndRecord(jobId, 'plane-cycle-3', projectId, sprint('Now')),
+    ).toEqual({ id: running!.id, parallelTo: null });
+    expect(await createLocalCycleAndRecord(jobId, 'plane-cycle-4', projectId, sprint('Past'))).toBe(
+      null,
+    );
+    expect(await createLocalCycleAndRecord(jobId, 'plane-cycle-5', projectId, sprint('New'))).toBe(
+      null,
+    );
+    expect(await db.$count(cycle, eq(cycle.teamId, teamId!))).toBe(2);
+    expect(await db.$count(cycle, eq(cycle.projectId, projectId))).toBe(0);
+    expect(await findImportRecord(jobId, 'cycle', 'plane-cycle-5')).toBeNull();
+  });
+});
+
 describe('createIssueLink', () => {
   it('drops the second insert of a pair that already exists', async () => {
     const { projectId, columnId } = await makeProject();
@@ -351,8 +443,8 @@ describe('createIssueLink', () => {
 
     // Linear returns a "related" relation from both issues, so Link sees the
     // pair once from each side.
-    await createIssueLink(a, b, 'relates');
-    await createIssueLink(b, a, 'relates');
+    await createIssueLink(projectId, a, b, 'relates');
+    await createIssueLink(projectId, b, a, 'relates');
 
     const rows = await db.select().from(issueLink).where(eq(issueLink.sourceIssueId, a));
     expect(rows).toHaveLength(1);
@@ -452,6 +544,56 @@ describe('createLocalIssueAndRecord', () => {
     expect(row?.createdAt).toEqual(existing!.createdAt);
     expect(row?.updatedAt).toEqual(existing!.updatedAt);
   });
+
+  // The cycle reports read these rows: one that joined before the end of the first day
+  // counts as planned, a later one as added.
+  it('opens the column and cycle history an issue made in the app gets', async () => {
+    const { projectId, columnId, userId } = await makeProject();
+    const [column] = await db.select().from(projectColumn).where(eq(projectColumn.id, columnId));
+    const [sprint] = await db
+      .insert(cycle)
+      .values({ projectId, name: 'Sprint', startDate: '2024-03-04', endDate: '2024-03-15' })
+      .returning({ id: cycle.id });
+    const jobId = await makeImportJob(projectId, userId);
+    const early = await createLocalIssueAndRecord(jobId, 'plane-issue-6', 'ROOMS-6', {
+      ...newIssue(projectId, columnId, 'Made before the start'),
+      cycleId: sprint!.id,
+      createdAt: '2024-03-01T09:30:00.000Z',
+    });
+    const late = await createLocalIssueAndRecord(jobId, 'plane-issue-7', 'ROOMS-7', {
+      ...newIssue(projectId, columnId, 'Made on day three'),
+      cycleId: sprint!.id,
+      createdAt: '2024-03-06T12:00:00.000Z',
+    });
+    const loose = await createLocalIssueAndRecord(jobId, 'plane-issue-8', 'ROOMS-8', {
+      ...newIssue(projectId, columnId, 'On no cycle'),
+      createdAt: '2024-03-02T08:00:00.000Z',
+    });
+    const ids = [early, late, loose];
+
+    const statuses = await db
+      .select()
+      .from(issueStatus)
+      .where(inArray(issueStatus.issueId, ids))
+      .orderBy(issueStatus.issueId);
+    const open = { columnId, columnName: 'Backlog', stateType: column!.stateType, leftAt: null };
+    expect(statuses).toMatchObject([
+      { issueId: early, ...open, enteredAt: new Date('2024-03-01T09:30:00.000Z') },
+      { issueId: late, ...open, enteredAt: new Date('2024-03-06T12:00:00.000Z') },
+      { issueId: loose, ...open, enteredAt: new Date('2024-03-02T08:00:00.000Z') },
+    ]);
+
+    const stretches = await db
+      .select()
+      .from(issueCycle)
+      .where(inArray(issueCycle.issueId, ids))
+      .orderBy(issueCycle.issueId);
+    expect(stretches).toMatchObject([
+      { issueId: early, cycleId: sprint!.id, enteredAt: new Date('2024-03-04T00:00:00.000Z') },
+      { issueId: late, cycleId: sprint!.id, enteredAt: new Date('2024-03-06T12:00:00.000Z') },
+    ]);
+    expect(stretches.every((s) => s.leftAt === null)).toBe(true);
+  });
 });
 
 describe('createLocalAttachmentAndRecord', () => {
@@ -501,7 +643,11 @@ describe('createLocalAttachmentAndRecord', () => {
     const jobId = await makeImportJob(projectId, userId);
     const [owner] = await db
       .insert(initiative)
-      .values({ projectId, title: 'Epic' })
+      .values({
+        workspaceId: await projectWorkspaceId(projectId),
+        teamId: await projectTeamId(projectId),
+        title: 'Epic',
+      })
       .returning({ id: initiative.id });
 
     const fileId = await createLocalAttachmentAndRecord(jobId, 'jira-attachment-1', {
@@ -568,6 +714,28 @@ describe('createLocalAttachmentAndRecord', () => {
     });
   });
 
+  it('stores every source file of one name, and reuses each in a later job', async () => {
+    const { projectId, columnId, userId } = await makeProject();
+    const issueId = await makeIssue(projectId, columnId);
+    const importBoth = async () => {
+      const jobId = await makeImportJob(projectId, userId);
+      const store = (sourceId: string) =>
+        createLocalAttachmentAndRecord(jobId, sourceId, {
+          projectId,
+          issueId,
+          filename: 'image.txt',
+          contentType: 'text/plain',
+          bytes: Buffer.from(sourceId),
+        });
+      return [await store('plane-image-1'), await store('plane-image-2')];
+    };
+
+    const first = await importBoth();
+    expect(new Set(first).size).toBe(2);
+    expect(await importBoth()).toEqual(first);
+    expect(await db.$count(issueAttachment, eq(issueAttachment.issueId, issueId))).toBe(2);
+  });
+
   it('rejects an attachment over the configured size limit', async () => {
     await overrideSettings({ maxAttachmentMb: 0.000001 });
     const { projectId, columnId, userId } = await makeProject();
@@ -632,6 +800,43 @@ describe('createLocalAttachmentAndRecord', () => {
       .from(issueAttachment)
       .where(eq(issueAttachment.issueId, issueId));
     expect(rows).toHaveLength(0);
+  });
+
+  it("checks an initiative's file against the quota of its workspace's initiatives", async () => {
+    const { projectId, columnId, userId } = await makeProject();
+    const issueId = await makeIssue(projectId, columnId);
+    const jobId = await makeImportJob(projectId, userId);
+    const [owner] = await db
+      .insert(initiative)
+      .values({ workspaceId: await projectWorkspaceId(projectId), title: 'Launch' })
+      .returning();
+    await createLocalAttachmentAndRecord(jobId, 'plane-attachment-5a', {
+      projectId,
+      issueId,
+      filename: 'issue.txt',
+      contentType: 'text/plain',
+      bytes: Buffer.alloc(8 * 1024),
+    });
+    await overrideSettings({ projectQuotaMb: 0.01 });
+
+    await expect(
+      createLocalAttachmentAndRecord(jobId, 'plane-attachment-5b', {
+        projectId,
+        initiativeId: owner!.id,
+        filename: 'brief.txt',
+        contentType: 'text/plain',
+        bytes: Buffer.alloc(9 * 1024),
+      }),
+    ).resolves.toBeNumber();
+    await expect(
+      createLocalAttachmentAndRecord(jobId, 'plane-attachment-5c', {
+        projectId,
+        initiativeId: owner!.id,
+        filename: 'plan.txt',
+        contentType: 'text/plain',
+        bytes: Buffer.alloc(2 * 1024),
+      }),
+    ).rejects.toBeInstanceOf(AttachmentRejectedError);
   });
 
   it('deletes the uploaded object when a concurrent write wins the quota race', async () => {
@@ -716,6 +921,32 @@ async function parentOf(issueId: number): Promise<number | null> {
 }
 
 describe('imported parents', () => {
+  it('creates a child without a stale parent and skips the same mapping on retry', async () => {
+    const { projectId, columnId, userId } = await makeProject();
+    const jobId = await makeImportJob(projectId, userId);
+    const other = await makeProject();
+    const parentId = await makeIssue(other.projectId, other.columnId);
+    const childId = await createLocalIssueAndRecord(jobId, 'child', '2', {
+      ...newIssue(projectId, columnId, 'Child'),
+      parentId,
+    });
+    expect(await parentOf(childId)).toBeNull();
+    await setIssueParentIfUnset(projectId, childId, parentId);
+    expect(await parentOf(childId)).toBeNull();
+  });
+
+  it('keeps the child when the mapped parent was deleted before Create', async () => {
+    const { projectId, columnId, userId } = await makeProject();
+    const jobId = await makeImportJob(projectId, userId);
+    const parentId = await makeIssue(projectId, columnId);
+    await db.delete(issue).where(eq(issue.id, parentId));
+    const childId = await createLocalIssueAndRecord(jobId, 'child', '2', {
+      ...newIssue(projectId, columnId, 'Child'),
+      parentId,
+    });
+    expect(await parentOf(childId)).toBeNull();
+  });
+
   it('creates an issue under a parent on level 7 and without one under level 8', async () => {
     const { projectId, columnId, userId } = await makeProject();
     const jobId = await makeImportJob(projectId, userId);

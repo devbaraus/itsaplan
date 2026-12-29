@@ -1,149 +1,120 @@
 <div align="center">
 
-<img src="assets/banner.png" alt="It's a Plan — open-source project management and issue tracking where people and AI agents ship together" width="100%" />
+<img src="assets/banner.png" alt="It's a Plan - the product development system for teams and agents. Open source, cloud or self-hosted" width="100%" />
 
 # The open-source Linear alternative<br>where AI agents take issues like teammates
 
-Use it as a regular issue tracker from day one. When you are ready, give an agent an issue the
-way you give it to a colleague, and review the result yourself or let another agent check it.
-Put agents on a schedule, or build a workflow that passes an issue from agent to agent.
-Self-hosted, on your own server.
+Give the routine work to your agents. Keep the decisions with your team.<br>
+In our cloud or on your own server. You never pay per person.
 
 <a href="https://trendshift.io/repositories/95056?utm_source=repository-badge&utm_medium=badge&utm_campaign=badge-repository-95056" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/repositories/95056" alt="#8 Repository of the Day on GitHub Trending" width="250" height="55"/></a>
 <a href="https://trendshift.io/repositories/95056?utm_source=trendshift-badge&utm_medium=badge&utm_campaign=badge-trendshift-95056" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/95056/daily?language=TypeScript" alt="#13 TypeScript Repository of the Day on Trendshift" width="250" height="55"/></a>
 
-If It's a Plan looks useful to you, star the repo ⭐ and
-[leave a review on Product Hunt](https://www.producthunt.com/products/it-s-a-plan/reviews).
+[Leave a review on Product Hunt](https://www.producthunt.com/products/it-s-a-plan/reviews) ·
+[Follow updates on Threads](https://www.threads.com/@itsaplandev)
 
+<a href="https://itsaplan.dev/cloud"><img src="assets/cloud-button.svg" alt="Try Cloud for $0" height="40" /></a>
 <a href="https://railway.com/deploy/its-a-plan?referralCode=lQ5O6i&utm_medium=integration&utm_source=button&utm_campaign=itsaplan"><img src="https://railway.com/button.svg" alt="Deploy on Railway" height="40" /></a>
 <a href="docs/coolify.md"><img src="assets/coolify-button.svg" alt="Deploy on Coolify" height="40" /></a>
-<a href="docs/self-hosting.md"><img src="assets/docker-button.svg" alt="Self-host with Docker" height="40" /></a>
-<a href="https://itsaplan.dev/pro"><img src="assets/pro-button.svg" alt="Deploy Pro version" height="40" /></a>
+<a href="https://itsaplan.dev/pro"><img src="assets/pro-button.svg" alt="Team and Pro" height="40" /></a>
 
-<img src="assets/screenshots/tour.gif" alt="Board, AI chat, initiatives, timeline, calendar, and agent schedules" width="100%" />
+<img src="assets/screenshots/tour.gif" alt="Board, AI agents, workflows, schedules, timeline, initiatives, cycles, docs, notes and dashboards" width="100%" />
+
+**Trusted by**
+
+<a href="https://www.naaslabs.com/"><img src="assets/teams/naas-labs.svg" alt="NaaS Labs" height="40" /></a>
+<a href="https://originmeals.sa/"><img src="assets/teams/origin-meals.png" alt="ORIGIN MEALS" height="40" /></a>
+<a href="https://locomotive.agency/"><img src="assets/teams/locomotive.svg" alt="LOCOMOTIVE Agency" height="40" /></a>
+<a href="https://www.lawaken.com/"><img src="assets/teams/lawaken.png" alt="Lawaken" height="40" /></a>
+<a href="https://gambitnash.co.uk/"><img src="assets/teams/gambit-nash.svg" alt="Gambit Nash" height="40" /></a>
+<a href="https://www.rsys.com.br/site/"><img src="assets/teams/rsys.png" alt="Ribeirão System" height="40" /></a>
+<a href="https://phutungotoquangvu.com/"><img src="assets/teams/quang-vu.png" alt="Phụ Tùng Ô Tô Quang Vũ" height="40" /></a>
+
+[All teams](ADOPTERS.md) · [Add your team →](https://itsaplan.dev/account/showcase)
 
 </div>
 
 ## Why It's a Plan
 
-- **Agents as project members.** Each gets a role, permissions and an assignee slot, and works
-  on the same board as your people.
-- **Two kinds of agents.** Internal agents run on your server, on any model with your API key.
-  External agents run on your machine through [`@itsaplan/runner`](packages/runner), under your
-  own Claude Code, Codex, Copilot CLI or opencode account.
-- **Any kind of work.** Software, marketing, design, support, sales, operations, research.
-- **Yours to run.** Your server and your database.
+An open source issue tracker, on your own server or in our cloud. Use it in one of three ways:
 
-## Community features
+- **Tracker.** The boards, timelines and docs your team already uses, on your own server, with
+  no price per seat, forever.
+- **Tracker with AI.** No-code AI agents work on the same board as your people. Delegate issues
+  to them, talk in comments, schedule their work and turn business processes into agent
+  workflows.
+- **Autopilot.** Run the tracker from your AI app, such as Claude Code, Claude or ChatGPT. Say
+  what you need in plain words, and it creates the issues and puts agents to work on them.
 
-| Area | What you get |
-| --------- | ------------------------------------------------------------------------------------- |
-| Product management | Kanban, table, timeline, and calendar views · cycles · custom fields · dashboards · docs · notes boards · project templates · import from Linear, Trello, and Plane |
-| AI agents | Agents as project members · internal on any model, or external on your coding CLI · runs start on an @mention, an assignment, or a schedule |
-| Platform | REST API with OpenAPI · MCP server · webhooks · pull requests from 5 forges · SSO over OIDC and SCIM · passkeys and Google sign-in |
-| 13 languages | English · Українська · Русский · 简体中文 · 繁體中文 · العربية · Français · فارسی · Português (Brasil) · Bahasa Indonesia · Español · 한국어 · Türkçe |
+## What makes it different
 
-<details>
-<summary><b>Product management</b>: the full list</summary>
+- **One price for the whole team:** $0, $240 or $500 a year when self-hosted, with
+  unlimited seats.
+- **AI agents** on every plan, on your own model key or Claude Code.
+- **Docs and notes boards** on every plan.
+- **Free SSO** when self-hosted.
 
-- Configure issues per project: custom fields, labels, states, and issue types
-- Kanban, table, timeline, and calendar views. Save a view as a tab with its own filters,
-  fields, and two-level grouping, for the whole project or only for you. Each person orders and
-  hides their own tabs
-- Cycles that time-box the work. Unfinished issues move to the next cycle
-- Subtasks, checklists, attachments, and links between issues: blocks, relates, duplicates
-- Comment threads with replies, and @mentions of people and agents
-- Project dashboards: throughput, burnup with a projected completion date, breakdown, and pulse
-- Quick actions on an issue, and automatic assignment when an issue moves to a state
-- Docs: Markdown pages in a tree, with revision history, private and locked pages, embedded
-  files, comments, @mentions, and links to issues
-- Notes boards: sticky notes on a canvas, with colors, checklists, and connections
-- Share a view, an issue, or a document by public link, read-only and without sign-in
-- Initiatives that group and track related work inside a project
-- Project templates: save a project as a template for your team, or publish it to the gallery
-  at itsaplan.dev
-- Import projects from [Linear](docs/importing-from-linear.md),
-  [Trello](docs/importing-from-trello.md), and [Plane](docs/importing-from-plane.md)
-- Auto-archive, a notification inbox, and role-based access control
+Compare with [Linear](https://itsaplan.dev/linear-alternative) ·
+[Plane](https://itsaplan.dev/plane-alternative) ·
+[Jira](https://itsaplan.dev/jira-alternative) ·
+[Asana](https://itsaplan.dev/asana-alternative) ·
+[Notion](https://itsaplan.dev/notion-alternative)
 
-</details>
+## Key features
 
-<details>
-<summary><b>AI agents</b>: the full list</summary>
+- **Planning:** Kanban, table, timeline and calendar views, cycles, initiatives and dashboards.
+- **Docs:** Markdown pages in a tree, with revision history, comments, @mentions and links to
+  issues.
+- **Notes:** sticky notes on a canvas, with colors, checklists and connections.
+- **Discussions:** comments on the issues, docs and initiatives you follow, in one place.
+- **AI agents:** built-in agents on [Mastra](https://github.com/mastra-ai/mastra), or your own
+  Claude Code, Codex and Antigravity. Delegation, @mentions, chat, schedules, and workflows on
+  Team and Pro.
+- **Integrations:** GitHub, GitLab, Gitea, Forgejo and Bitbucket.
+- **API:** REST API, MCP server and webhooks.
+- **Import:** from [Linear](docs/importing-from-linear.md),
+  [Trello](docs/importing-from-trello.md) and [Plane](docs/importing-from-plane.md).
+- **15 languages.**
 
-- Agents as project members, with their own permissions and assigned issues
-- Internal agents run on the instance. Configure the model, system prompt, tools, and
-  reusable skills, written inline or imported from a GitHub repository
-- External agents run on your machine, under your own account.
-  [`@itsaplan/runner`](packages/runner) gives each task to Claude Code, Codex, Antigravity CLI,
-  GitHub Copilot CLI, opencode, Pi, Oh My Pi, Mastra Code, or any command that reads stdin
-- Your own code can also take tasks from the run queue through the API
-- A run starts on an @mention in a comment on an issue or a document, on an assignment, or on a
-  schedule. A schedule starts on a timer or when an issue moves to a state
-- Tokens and cost of every run, by agent, project, and model
-- Tools for other services: Notion, Telegram, Threads, Instagram, Jina, Firecrawl, Keenable,
-  Gitea, Forgejo, and GitHub
-- Chat with each agent, with its own history. Turn chat off for an agent that only works on
-  mentions, assignments, and schedules
-- Chat with an external agent too. The runner answers from your machine, streams the reply and
-  its tool calls, and resumes the same coding agent session on each message
+## It's a Plan Cloud
 
-</details>
+<a href="https://itsaplan.dev/cloud"><img src="assets/try-cloud-button.svg" alt="Try It's a Plan in the Cloud for $0" height="40" /></a>
 
-<details>
-<summary><b>Platform</b>: the full list</summary>
+We host it for you: nothing to install or update, and a backup every day. You get your own
+address, such as `acme.itsaplan.cloud`.
 
-- REST API with an OpenAPI reference and API keys
-- MCP server, so an external assistant can read and change issues through the same API
-- Pull requests from GitHub, GitLab, Gitea, Forgejo, and Bitbucket. "Fixes KEY-42" links the
-  pull request to the issue, and the issue moves when the pull request opens and merges
-- Outgoing webhooks for the events you pick, with signed payloads, retries, and a delivery log
-- Sign-in with an email or username and a password, a passkey, Google, or your identity provider
-  over OIDC. SCIM keeps accounts in sync with your directory
-- Notifications by email (SMTP, Resend, or Microsoft 365) and Telegram, with preferences for
-  each member
-- Instance administration: storage limits, the mail provider, and instance-wide settings
+**From $20 a month for the whole team.** The first 7 days are free. You pay your AI provider
+separately.
 
-</details>
+[See the Cloud plans →](https://itsaplan.dev/cloud)
 
-## Pro edition
+## Self-hosted Team and Pro
 
-<a href="https://itsaplan.dev/pro"><img src="assets/pro-banner.svg" alt="It's a Plan Pro: run your issue tracker up to 91% cheaper than Linear, Jira, Asana and Plane. $240 a year for the whole instance, any number of people." width="100%" /></a>
+<a href="https://itsaplan.dev/pro"><img src="assets/pro-banner.svg" alt="It's a Plan Team: run your issue tracker up to 91% cheaper than Linear, Jira, Asana and Plane. $240 a year for the whole instance, any number of people." width="100%" /></a>
 
-Bring the whole team. Pro adds full control over workspaces, agents and spend.
+**One price for everyone.** On top of the free edition you get:
 
-> [!TIP]
-> **$240 a year for the whole instance, 1 person or 500.** Fast Deploy installs Pro on your own
-> server in about 5 minutes.
+**Team, $240 a year or $24 a month**
 
-Everything in Community, plus:
+- **Agent workflows:** one agent does the work, another checks it.
+- **AI budgets** for a workspace, team or project.
+- **Reports:** cycle time, cumulative flow and timesheets.
+- **Requests** from your other tools in one queue, through the API and MCP.
+- **Unlimited workspaces**, and import from Jira and Asana.
 
-- Fast Deploy
-- Unlimited workspaces
-- SAML or OIDC per workspace
-- SCIM per workspace
-- Workspace dashboard
-- Audit log
-- Agent workflows
-- Schedules on issue events
-- Agent cost by person, trigger and workflow
-- AI budgets
-- Public forms
+**Pro, $500 a year or $50 a month:** everything in Team, plus
 
-[See what each feature does →](https://itsaplan.dev/pro)
+- **SSO and SCIM** for each workspace.
+- **Audit log:** who changed what.
+- **AI budgets** for each person and each agent.
+- **Delivery forecast**, roadmap and targets on dashboards.
+- **Help center and public forms** for your customers.
+- **Your name and logo** in the app.
 
-Three ways to run Pro:
+<a href="https://itsaplan.dev/pro#split"><img src="assets/compare-plans-button.svg" alt="Compare the plans" height="36" /></a>
 
-- **[Fast Deploy](https://itsaplan.dev/pro#fast-deploy)** installs Pro on your own Hetzner,
-  Vultr or DigitalOcean server in about 5 minutes. Updates take one click.
-- **[Railway](docs/railway.md):** the template runs Pro in one click.
-- **By hand:** deploy on [Docker](docs/self-hosting.md), [Coolify](docs/coolify.md) or
-  [Kubernetes](docs/helm.md).
-
-On Railway and by hand, enter the key in god mode under **License**. Without a valid key, Pro
-runs as Community. Your data stays when you switch editions.
-
-<a href="https://itsaplan.dev/pro#buy"><img src="assets/buy-pro-button.svg" alt="Get more with Pro: $24 a month or $240 a year" height="56" /></a>
+**Already on Community?** Your data stays: same database, new images, one key. Your payment funds
+the work on the free edition.
 
 ## Getting started
 
@@ -154,11 +125,6 @@ runs as Community. Your data stays when you switch editions.
 The whole stack in one click, with no server to maintain. You give Railway two hostnames,
 and it generates every secret. You need a domain of your own: [the guide](docs/railway.md)
 explains why, and what to do after the deploy.
-
-### Fast Deploy for Pro
-
-With a Pro license, [Fast Deploy](https://itsaplan.dev/account/hosting) installs Pro on a new
-server in your Hetzner, Vultr or DigitalOcean account. See [Pro edition](#pro-edition).
 
 ### Try it on your machine
 
@@ -177,7 +143,6 @@ needed. Run it again later to restart the instance; the data stays.
 
 ### Everything else
 
-- [Deploy on Railway](docs/railway.md) — one-click hosted deploy from the template
 - [Self-hosting](docs/self-hosting.md) — the full production setup, secrets, and updates
 - [Deploy on Coolify](docs/coolify.md) — the same stack on a Coolify instance
 - [Deploy on Kubernetes](docs/helm.md) — Helm chart for any Kubernetes cluster

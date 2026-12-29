@@ -1,21 +1,26 @@
 import { Elysia, t } from 'elysia';
 import { noContent } from '#shared/http';
 import { authContext } from '#shared/auth-context';
-import { assertMcpAllowed, assertProjectReachable, entityGuard } from '#shared/guards';
-import { assertPermission } from '#shared/access';
+import { assertMcpAllowed, entityGuard } from '#shared/guards';
+import { assertInitiativeAction } from '#modules/initiatives/access';
+import { assertPermission, requireUser } from '#shared/access';
 import { HttpError } from '#shared/lib';
+import { isMcpRequest } from '#shared/mcp-request';
+import { inLockedWorkspace } from '#shared/workspace-locks';
 import { mcpImageTool, mcpTool } from '#mcp/generate';
 import { accessErrors, commonErrors, errors } from '#shared/responses';
 import { getIssueProjectId } from '#modules/issues/service';
 import { viewFile } from '#modules/chat-attachments/service';
 import {
   getInitiativeAttachment,
-  getInitiativeAttachmentProjectId,
+  getInitiativeAttachmentOwner,
 } from '#modules/initiatives/attachments';
 import {
   AttachmentResponse,
-  AttachmentListResponse,
+  AttachmentUploadUrlResponse,
+  createAttachmentUploadBody,
   importAttachmentBody,
+  IssueAttachmentListResponse,
   issueParams,
   publicIdParams,
   rawAttachmentQuery,
@@ -29,6 +34,7 @@ import {
   getAttachmentByPublicId,
   replaceAttachmentContent,
   deleteAttachmentByPublicId,
+  commentEmbedCounts,
   removeAttachmentEmbeds,
   type AttachmentRow,
 } from './service';
@@ -43,6 +49,7 @@ import {
   viewAttachments,
   VIEWABLE_IMAGES,
 } from './storage';
+import { inferAttachmentContentType, mintAttachmentUpload } from './uploads';
 
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
 
@@ -92,10 +99,9 @@ export const attachmentRoutes = new Elysia({
           return { viewed: { row: issueRow, dto: attachmentDto(issueRow) } };
         }
         const row = await getInitiativeAttachment(id);
-        const projectId = await getInitiativeAttachmentProjectId(id);
-        if (!row || projectId == null) throw new HttpError(404, 'Attachment not found');
-        await assertPermission(projectId, user, 'initiatives', 'read');
-        await assertProjectReachable(projectId, request, 'initiatives');
+        const owner = await getInitiativeAttachmentOwner(id);
+        if (!row || !owner) throw new HttpError(404, 'Attachment not found');
+        await assertInitiativeAction(owner, user, 'read', request, 'Attachment not found');
         const dto = { ...attachmentDto(row), url: `/initiative-attachments/${id}/raw` };
         return { viewed: { row, dto } };
       },
@@ -105,15 +111,24 @@ export const attachmentRoutes = new Elysia({
     '/issues/:issueId/attachments',
     async ({ params }) => {
       const rows = await listAttachments(params.issueId);
-      return rows.map(attachmentDto);
+      const counts = await commentEmbedCounts(
+        params.issueId,
+        rows.map((row) => row.publicId),
+      );
+      return rows.map((row) => ({
+        ...attachmentDto(row),
+        commentCount: counts.get(row.publicId) ?? 0,
+      }));
     },
     {
       params: issueParams,
       issueAttachment: 'read',
-      response: { 200: AttachmentListResponse, ...commonErrors },
+      response: { 200: IssueAttachmentListResponse, ...commonErrors },
       detail: {
         summary: 'List attachments',
-        description: "List an issue's attachments by its numeric id.",
+        description:
+          "List an issue's attachments. `commentCount` is the number of comments that embed " +
+          'the file; it cannot be deleted while it is above 0.',
         ...mcpTool('list_attachments'),
       },
     },
@@ -197,8 +212,46 @@ export const attachmentRoutes = new Elysia({
       response: { 201: AttachmentResponse, ...commonErrors, ...errors(413, 502) },
       detail: {
         summary: 'Add an attachment from a URL or base64',
-        description: 'Attach a file to an issue without a multipart upload.',
+        description:
+          'Attach a file to an issue from `url` or `contentBase64`. Over MCP, upload a local ' +
+          'file with `create_attachment_upload`.',
         ...mcpTool('add_attachment'),
+      },
+    },
+  )
+
+  .post(
+    '/issues/:issueId/attachments/upload-url',
+    async ({ params, body, set, projectId, user, request }) => {
+      const filename = safeAttachmentFilename(body.filename);
+      const contentType = inferAttachmentContentType(filename, body.contentType);
+      await assertAttachmentUploadAllowed(projectId, body.sizeBytes ?? 1, contentType);
+      const upload = await mintAttachmentUpload({
+        target: { kind: 'issue', projectId, issueId: params.issueId },
+        userId: requireUser(user).id,
+        filename,
+        contentType,
+        sha256: body.sha256,
+        sizeBytes: body.sizeBytes,
+        viaMcp: isMcpRequest(request.headers),
+      });
+      set.status = 201;
+      return upload;
+    },
+    {
+      params: issueParams,
+      body: createAttachmentUploadBody,
+      issueAttachment: 'edit',
+      response: { 201: AttachmentUploadUrlResponse, ...commonErrors, ...errors(413) },
+      detail: {
+        summary: 'Create a signed upload URL for an issue attachment',
+        description:
+          'Create a short-lived, single-use upload URL bound to the file `sha256` to attach a ' +
+          'local file without base64. Upload raw file bytes directly with ' +
+          '`curl -fsS -T /path/to/file "<uploadUrl>"` (or ' +
+          '`curl -fsS --data-binary @/path/to/file "<uploadUrl>"`). The upload returns the ' +
+          'created attachment JSON.',
+        ...mcpTool('create_attachment_upload'),
       },
     },
   )
@@ -254,6 +307,15 @@ export const attachmentRoutes = new Elysia({
   .delete(
     '/attachments/:publicId',
     async ({ params }) => {
+      // A comment is its author's text: deleting the file would leave a broken image in it,
+      // and in its copy on a synced repository issue. Editing the comment removes the file
+      // there and on the host.
+      const existing = await getAttachmentByPublicId(params.publicId);
+      if (existing && (await commentEmbedCounts(existing.issueId, [existing.publicId])).size > 0)
+        throw new HttpError(
+          409,
+          'The file is in a comment. Remove it from the comment before deleting it.',
+        );
       const row = await deleteAttachmentByPublicId(params.publicId);
       if (!row) throw new HttpError(404, 'Attachment not found');
       // Strip any embed of this attachment from the issue description and its
@@ -266,10 +328,12 @@ export const attachmentRoutes = new Elysia({
     },
     {
       attachment: 'delete',
-      response: { 204: t.Void(), ...accessErrors },
+      response: { 204: t.Void(), ...accessErrors, ...errors(409) },
       detail: {
         summary: 'Delete an attachment',
-        description: 'Delete an attachment. Irreversible.',
+        description:
+          'Permanently delete an attachment. Returns 409 while a comment embeds the file: ' +
+          'remove it from the comment first.',
         ...mcpTool('delete_attachment'),
       },
     },
@@ -282,11 +346,10 @@ export const attachmentRoutes = new Elysia({
     detail: {
       summary: 'View an attachment',
       description:
-        'Open one attachment of an issue or an initiative, given the url a result carries ' +
-        `for it or its id. An image comes back as the image itself (${VIEWABLE_IMAGES}). ` +
-        'Any other file comes back in `others` with its url and, for a PDF or a text file, ' +
-        'its full text; for a spreadsheet or document (.xlsx, .csv, .docx), its column ' +
-        'headers and first rows. A scanned PDF has no text to read.',
+        'Open one attachment of an issue or initiative, by url or id. An image comes back as ' +
+        `the image (${VIEWABLE_IMAGES}). Other files come back in \`others\` with their url, ` +
+        'plus the full text of a PDF or text file, or the column headers and first rows of a ' +
+        '.xlsx, .csv or .docx file. A scanned PDF has no text.',
       ...mcpImageTool('view_attachment'),
     },
   })
@@ -301,8 +364,8 @@ export const attachmentRoutes = new Elysia({
       detail: {
         summary: 'View the images of an issue',
         description:
-          `Look at the images attached to an issue, by its numeric id: ${VIEWABLE_IMAGES}. ` +
-          'Every other attachment comes back in `others` with its url.',
+          `Show the images attached to an issue: ${VIEWABLE_IMAGES}. ` +
+          'Other attachments are returned in `others` with their url.',
         ...mcpImageTool('view_issue_images'),
       },
     },
@@ -315,7 +378,9 @@ export const attachmentRoutes = new Elysia({
     '/attachments/:publicId/raw',
     async ({ params, query, request }) => {
       const row = await getAttachmentByPublicId(params.publicId);
-      if (!row) throw new HttpError(404, 'Attachment not found');
+      if (!row || (await inLockedWorkspace(() => getIssueProjectId(row.issueId)))) {
+        throw new HttpError(404, 'Attachment not found');
+      }
       return attachmentObjectResponse({
         s3Key: row.s3Key,
         contentType: row.contentType,

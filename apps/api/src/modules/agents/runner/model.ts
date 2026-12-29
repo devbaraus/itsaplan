@@ -1,5 +1,5 @@
 import { t } from 'elysia';
-import { agentRunTrigger, contextUsageBody, AgUiEvent } from '../model';
+import { agentRunTrigger, contextUsageBody, AgUiEvent, reportedSessionId } from '../model';
 
 // The run handed to a runner (RunnerRun from the service). `prompt` is the framed
 // task, `systemPrompt` the instructions about the run itself; a runner passes the
@@ -11,8 +11,35 @@ export const RunnerRunResponse = t.Object({
   systemPrompt: t.String(),
   attempts: t.Number(),
   traceEvents: t.Boolean(),
+  thinkingEvents: t.Boolean({
+    description:
+      'Always true. The server accepts THINKING_TEXT_MESSAGE_* events in the run transcript; ' +
+      'an older one omits the field and refuses the whole batch that holds one.',
+  }),
+  usageEvents: t.Boolean({
+    description:
+      'Always true. The server accepts the CUSTOM `usage` event, one per model call with its ' +
+      'model and tokens, which prices the run; an older one refuses the whole batch that holds one.',
+  }),
   issueId: t.Nullable(t.Number()),
   issueIdentifier: t.Nullable(t.String()),
+  requester: t.Nullable(
+    t.Object(
+      { userId: t.String() },
+      {
+        description:
+          'The person who asked for the run. For a run another agent started, the person who ' +
+          'started the chain. Null when nobody did, as in a scheduled run.',
+      },
+    ),
+  ),
+  sessionId: t.Nullable(
+    t.String({
+      description:
+        'The coding agent session to resume, which an earlier run of the same thread reported. ' +
+        'Null starts a new session.',
+    }),
+  ),
 });
 
 // The claim result. The run is wrapped so an empty queue is an explicit null rather
@@ -33,6 +60,9 @@ export const resultBody = t.Object({
   output: t.Optional(t.Nullable(t.String({ description: 'What the run produced, for history.' }))),
   error: t.Optional(t.Nullable(t.String({ description: 'Why the run failed.' }))),
   usage: contextUsageBody,
+  sessionId: reportedSessionId(
+    'The session the run worked in, so a later run that continues the same thread resumes it.',
+  ),
 });
 
 export const runEventsBody = t.Object({
@@ -40,19 +70,14 @@ export const runEventsBody = t.Object({
   offset: t.Integer({ minimum: 0 }),
   events: t.Array(AgUiEvent, { minItems: 1, maxItems: 200 }),
   sessionId: t.Optional(t.String({ format: 'uuid' })),
+  cliSessionId: reportedSessionId(
+    'The coding agent session the attempt started, stored on the run before it ends so a stopped run can still be resumed.',
+  ),
 });
-export const RunEventsAck = t.Object({ nextOffset: t.Number(), truncated: t.Boolean() });
-
-export const externalTraceQuery = t.Object({
-  attempt: t.Optional(t.Numeric({ minimum: 1, multipleOf: 1 })),
+// `canceled` is how a stop reaches the runner: on the calls it already makes, so the server
+// needs no connection to the operator's machine.
+const canceled = t.Boolean({
+  description: 'Someone stopped the run: kill the command and report nothing more.',
 });
-export const ExternalTraceResponse = t.Nullable(
-  t.Object({
-    attempt: t.Number(),
-    previousAttempt: t.Nullable(t.Number()),
-    sessionId: t.Nullable(t.String()),
-    sessionUrl: t.Nullable(t.String()),
-    truncated: t.Boolean(),
-    events: t.Array(t.Object({ event: AgUiEvent, receivedAt: t.String() })),
-  }),
-);
+export const RunAckResponse = t.Object({ canceled });
+export const RunEventsAck = t.Object({ nextOffset: t.Number(), truncated: t.Boolean(), canceled });

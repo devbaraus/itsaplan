@@ -1,46 +1,32 @@
 import {
   db,
+  getJobSettings,
   type DbExecutor,
   agentRun,
   aiAgent,
   documentComment,
+  initiative,
   issue,
   project,
   projectDocument,
   team,
   user,
 } from '@repo/db';
-import {
-  and,
-  asc,
-  desc,
-  eq,
-  exists,
-  gt,
-  inArray,
-  isNotNull,
-  isNull,
-  lt,
-  or,
-  sql,
-} from 'drizzle-orm';
+import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lt, or, sql } from 'drizzle-orm';
 import { getAgentSettings } from '#modules/settings/service';
-import { intEnv, iso } from '#shared/lib';
+import { iso } from '#shared/lib';
 import type { AgentRunTrigger } from '../model';
+import { runDecisions } from '../approvals/continue';
+import { limitAnswer, limitError } from './answer-limit';
 import { equalJitterBackoffMs } from './helpers/backoff';
+import type { Conversation } from './conversations';
 import { emitRunsFinished } from './run-finished';
+import { runVisibleTo } from './run-visibility';
+import { runThreadId } from './runtime/thread-ids';
+import { actorText } from '#modules/git/providers';
 
 // The agent_run outbox: data access for triggered runs and run history. The api's
 // run poller claims pending rows, runs them, and records the outcome.
-
-// Tuning, env-overridable with defaults. A claim's lease must exceed a run's wall time
-// so a row is not re-claimed while its run is still in flight: claimDueRuns raises it
-// above the instance's maximum run time when that is longer.
-export const agentRunConfig = {
-  pollIntervalMs: () => intEnv('AGENT_RUN_POLL_INTERVAL_MS', 2000),
-  maxAttempts: () => intEnv('AGENT_RUN_MAX_ATTEMPTS', 3),
-  leaseSeconds: () => intEnv('AGENT_RUN_LEASE_SECONDS', 300),
-};
 
 // Time a claim's lease leaves after the run's time limit, for recording the outcome.
 const LEASE_MARGIN_SECONDS = 60;
@@ -54,37 +40,22 @@ export function runRetryDelayMs(attempts: number): number {
 }
 
 // The condition a candidate run `q` of a claim meets when it is its turn. The runs of
-// one agent on one issue, or on one document, share the agent's conversation thread and
-// act on the same issue or document, so they go one at a time, oldest first: a run waits
-// while another of them holds a slot (claimed and inside its lease, or waiting out a
-// retry), and while an older one is due, which the same claim takes instead.
+// one agent on one issue, document or initiative share the agent's conversation thread (an
+// issue's or a document's while it stays in one project) and act on the same thing, so they go
+// one at a time, oldest first: a run waits while another of them holds a slot (claimed and
+// inside its lease, or waiting out a retry), and while an older one is due, which the same
+// claim takes instead. So do the runs an extension queues in one conversation of its own. The
+// runs of a schedule on no issue share a thread as well, but do not wait for each other.
 export const runTurn = sql`NOT EXISTS (
   SELECT 1 FROM agent_run o
   WHERE o.agent_id = q.agent_id AND o.id <> q.id
-    AND (o.issue_id = q.issue_id OR o.document_id = q.document_id)
+    AND (o.issue_id = q.issue_id OR o.document_id = q.document_id
+      OR o.initiative_id = q.initiative_id
+      OR (q.schedule_id IS NULL AND o.thread_id = q.thread_id))
     AND o.status = 'pending'
     AND ((o.started_at IS NOT NULL AND o.next_attempt_at > now())
       OR (o.next_attempt_at <= now() AND o.id < q.id))
 )`;
-
-// A run started in a document reads as missing to a viewer the document is now private
-// from, as the run of an issue that moved to another project does.
-export function runDocumentVisibleTo(viewerId: string) {
-  return or(
-    isNull(agentRun.documentId),
-    exists(
-      db
-        .select({ id: projectDocument.id })
-        .from(projectDocument)
-        .where(
-          and(
-            eq(projectDocument.id, agentRun.documentId),
-            or(eq(projectDocument.isPrivate, false), eq(projectDocument.ownerUserId, viewerId)),
-          ),
-        ),
-    ),
-  );
-}
 
 // A run of an internal agent that holds a slot of its workspace's limit. A claim stamps
 // started_at and pushes next_attempt_at forward, so a pending run that is stamped and
@@ -157,44 +128,86 @@ async function countClaimedRuns(executor: DbExecutor): Promise<number> {
   return row?.count ?? 0;
 }
 
-export async function enqueueAgentRun(input: {
-  agentId: number;
-  // The project the run works in, which is the issue's or the document's. An agent works
-  // in several projects, so the run carries its own rather than reading the agent's.
-  projectId: number;
-  issueId: number | null;
-  sourceActivityId: number | null;
-  // A mention in a document comment: the document and the comment, with no issue.
-  documentId?: number;
-  sourceDocumentCommentId?: string;
-  prompt: string;
-  trigger?: 'mention' | 'delegation' | 'field';
-  // Seconds the run stays unclaimable after it is queued, so the issue can still be
-  // edited before the agent reads it.
-  delaySeconds?: number;
-}): Promise<void> {
+// The first run of the chain a run queued in `parentRunId` joins.
+export function rootRunOf(parentRunId: number | null | undefined) {
+  return parentRunId == null
+    ? null
+    : sql<number>`(SELECT coalesce(root_run_id, id) FROM agent_run WHERE id = ${parentRunId})`;
+}
+
+export async function enqueueAgentRun(
+  input: {
+    agentId: number;
+    // The project the run works in: the issue's, the document's, one of the initiative's, or
+    // the one an API task was sent in. An agent works in several projects, so the run carries
+    // its own rather than reading the agent's.
+    projectId: number;
+    issueId: number | null;
+    sourceActivityId: number | null;
+    // Where the run comes from (see run-initiator.ts); none for the project's own work.
+    requestedByUserId?: string | null;
+    startedByUserId?: string | null;
+    parentRunId?: number | null;
+    // A mention in a document comment: the document and the comment, with no issue.
+    documentId?: number;
+    sourceDocumentCommentId?: string;
+    // A mention in an initiative comment, which sourceActivityId names, with no issue.
+    initiativeId?: number;
+    prompt: string;
+    trigger?: AgentRunTrigger;
+    // The conversation the run goes on in; by default its issue's, its document's, its
+    // initiative's or its own.
+    conversation?: Conversation;
+    // Seconds the run stays unclaimable after it is queued, so the issue can still be
+    // edited before the agent reads it.
+    delaySeconds?: number;
+  },
+  executor: DbExecutor = db,
+): Promise<number> {
   const delay = Math.max(0, Math.trunc(input.delaySeconds ?? 0));
-  await db.insert(agentRun).values({
-    agentId: input.agentId,
-    projectId: input.projectId,
-    issueId: input.issueId,
-    sourceActivityId: input.sourceActivityId,
-    documentId: input.documentId,
-    sourceDocumentCommentId: input.sourceDocumentCommentId,
-    prompt: input.prompt,
-    trigger: input.trigger ?? (input.sourceActivityId == null ? 'delegation' : 'mention'),
-    nextAttemptAt: delay > 0 ? sql`now() + make_interval(secs => ${delay})` : undefined,
-  });
+  const [run] = await executor
+    .insert(agentRun)
+    .values({
+      agentId: input.agentId,
+      projectId: input.projectId,
+      issueId: input.issueId,
+      sourceActivityId: input.sourceActivityId,
+      requestedByUserId: input.requestedByUserId,
+      startedByUserId: input.startedByUserId,
+      parentRunId: input.parentRunId,
+      rootRunId: rootRunOf(input.parentRunId),
+      documentId: input.documentId,
+      sourceDocumentCommentId: input.sourceDocumentCommentId,
+      initiativeId: input.initiativeId,
+      prompt: input.prompt,
+      threadId:
+        input.conversation?.id ??
+        runThreadId({
+          agentId: input.agentId,
+          issueId: input.issueId,
+          documentId: input.documentId,
+          initiativeId: input.initiativeId,
+          projectId: input.projectId,
+        }),
+      continuesThread: input.conversation?.continues ?? false,
+      trigger: input.trigger ?? (input.sourceActivityId == null ? 'delegation' : 'mention'),
+      nextAttemptAt: delay > 0 ? sql`now() + make_interval(secs => ${delay})` : undefined,
+    })
+    .returning({ id: agentRun.id });
+  return run.id;
 }
 
 export interface ClaimedRun {
   id: number;
   agentId: number;
-  // Null for a cron schedule's run or a manual one, which works on no single issue.
+  // Null for a cron schedule's run, a manual one or an API task, which work on no issue.
   issueId: number | null;
   scheduleId: number | null;
   trigger: AgentRunTrigger;
   prompt: string;
+  // The conversation the run recalls, and whether it recalls it without the agent's memory.
+  threadId: string;
+  continuesThread: boolean;
   attempts: number;
   // The source comment id when the run was triggered by a mention, null for a
   // delegation. The poller frames the task differently for each.
@@ -213,10 +226,9 @@ export interface ClaimedRun {
   // frame the run with them. Null if the issue was deleted after enqueue.
   issueIdentifier: string | null;
   issueTitle: string | null;
-  // The issue's assignee (the responsible human) and, for a mention run, the author of
-  // the comment that mentioned the agent (from the source activity's name snapshot) with
-  // their account. Each carries the handle the agent tags them by. Any may be null: no
-  // assignee, a deleted user, or a run with no source comment.
+  // The issue's assignee (the responsible human) and the person the run is for, each with
+  // their account and the handle the agent tags them by. Any may be null: no assignee, a
+  // deleted user, or the project's own work.
   assigneeName: string | null;
   assigneeUsername: string | null;
   requesterName: string | null;
@@ -225,6 +237,8 @@ export interface ClaimedRun {
   // The comments the source comment replies to, oldest first, when it is a reply.
   // Null for a top-level mention or a delegation.
   threadContext: string | null;
+  // What people decided on the actions the run before it asked to approve.
+  decisions: string | null;
   // A mention in a document comment: the document, the comment, and the thread it is in.
   // All null for any other run.
   documentId: number | null;
@@ -234,6 +248,9 @@ export interface ClaimedRun {
   documentQuote: string | null;
   // The first comment of the thread, which a reply is posted under.
   threadRootId: string | null;
+  // A mention in an initiative comment: the initiative and its title. Null for any other run.
+  initiativeId: number | null;
+  initiativeTitle: string | null;
 }
 
 // Every api replica claims under this lock, so two claims never count the same free slot.
@@ -247,12 +264,27 @@ const RUN_CLAIM_LOCK_NS = 8243;
 // claimable again after the lease — no separate recovery pass. The run's project and
 // the agent's user_id are read inline. An external agent's runs are left alone:
 // they are claimed over HTTP by the operator's runner (modules/agents/runner).
+// Who asked for a claimed run `r`, in the RETURNING list of a claim: the person the run
+// is for, by the name their comment was written under when they wrote the one that
+// mentioned the agent, which also names a deleted author.
+export const requesterColumns = sql`
+  coalesce(
+    (SELECT actor_name FROM issue_activity a
+      WHERE a.id = r.source_activity_id
+        AND a.actor_user_id IS NOT DISTINCT FROM r.requested_by_user_id),
+    (SELECT u.name FROM "user" u WHERE u.id = r.requested_by_user_id)
+  ) AS "requesterName",
+  (SELECT COALESCE(u.username, ag.username)
+     FROM "user" u LEFT JOIN ai_agent ag ON ag.user_id = u.id
+     WHERE u.id = r.requested_by_user_id) AS "requesterUsername",
+  r.requested_by_user_id AS "requesterUserId"`;
+
 export async function claimDueRuns(): Promise<ClaimedRun[]> {
   const { maxRunSeconds, maxConcurrentRuns } = await getAgentSettings();
-  const leaseSeconds = Math.max(
-    agentRunConfig.leaseSeconds(),
-    maxRunSeconds + LEASE_MARGIN_SECONDS,
-  );
+  const { agentRuns } = await getJobSettings();
+  // A claim's lease must exceed a run's wall time, or the row is claimed again while its
+  // run is still in flight.
+  const leaseSeconds = Math.max(agentRuns.leaseSeconds, maxRunSeconds + LEASE_MARGIN_SECONDS);
   const executionDeadline = performance.now() + (leaseSeconds - LEASE_MARGIN_SECONDS) * 1000;
   const rows = await db.transaction(async (tx) => {
     await tx.execute(sql`select pg_advisory_xact_lock(${RUN_CLAIM_LOCK_NS}, 0)`);
@@ -287,10 +319,14 @@ export async function claimDueRuns(): Promise<ClaimedRun[]> {
         r.schedule_id AS "scheduleId",
         r.trigger,
         r.prompt,
+        r.thread_id AS "threadId",
+        r.continues_thread AS "continuesThread",
         r.attempts,
         r.source_activity_id AS "sourceActivityId",
         r.document_id AS "documentId",
         r.source_document_comment_id AS "sourceDocumentCommentId",
+        r.initiative_id AS "initiativeId",
+        (SELECT title FROM initiative n WHERE n.id = r.initiative_id) AS "initiativeTitle",
         r.project_id AS "projectId",
         (SELECT user_id FROM ai_agent a WHERE a.id = r.agent_id) AS "agentUserId",
         (SELECT username FROM ai_agent a WHERE a.id = r.agent_id) AS "agentUsername",
@@ -305,12 +341,7 @@ export async function claimDueRuns(): Promise<ClaimedRun[]> {
            FROM issue i JOIN "user" u ON u.id = i.assignee_user_id
            LEFT JOIN ai_agent ag ON ag.user_id = u.id
            WHERE i.id = r.issue_id) AS "assigneeUsername",
-        (SELECT actor_name FROM issue_activity a WHERE a.id = r.source_activity_id) AS "requesterName",
-        (SELECT COALESCE(u.username, ag.username)
-           FROM issue_activity a JOIN "user" u ON u.id = a.actor_user_id
-           LEFT JOIN ai_agent ag ON ag.user_id = u.id
-           WHERE a.id = r.source_activity_id) AS "requesterUsername",
-        (SELECT actor_user_id FROM issue_activity a WHERE a.id = r.source_activity_id) AS "requesterUserId"
+        ${requesterColumns}
     `);
   });
   const runs = rows as unknown as Omit<ClaimedRun, ThreadField | 'executionDeadline'>[];
@@ -330,7 +361,17 @@ type ThreadField = 'threadContext' | 'documentTitle' | 'documentQuote' | 'thread
 type RunThread = Pick<ClaimedRun, ThreadField> &
   Partial<Pick<ClaimedRun, 'requesterName' | 'requesterUsername' | 'requesterUserId'>>;
 
-export async function loadRunThread(run: {
+export async function loadRunThread(
+  run: Parameters<typeof loadThread>[0] & { id: number; trigger: AgentRunTrigger },
+): Promise<RunThread & Pick<ClaimedRun, 'decisions'>> {
+  const [thread, decisions] = await Promise.all([
+    loadThread(run),
+    run.trigger === 'approval' ? runDecisions(run.id) : null,
+  ]);
+  return { ...thread, decisions };
+}
+
+async function loadThread(run: {
   sourceActivityId: number | null;
   documentId: number | null;
   sourceDocumentCommentId: string | null;
@@ -410,24 +451,58 @@ async function loadThreadContext(sourceActivityId: number | null): Promise<strin
   if (sourceActivityId == null) return null;
   const rows = await db.execute(sql`
     WITH RECURSIVE chain AS (
-      SELECT a.id, a.reply_to_id, a.actor_name, a.body, 0 AS depth
+      SELECT a.id, a.reply_to_id, a.actor_name, a.actor_source, a.body, 0 AS depth
         FROM issue_activity a
        WHERE a.id = ${sourceActivityId}
       UNION ALL
-      SELECT p.id, p.reply_to_id, p.actor_name, p.body, c.depth + 1
+      SELECT p.id, p.reply_to_id, p.actor_name, p.actor_source, p.body, c.depth + 1
         FROM issue_activity p
         JOIN chain c ON p.id = c.reply_to_id
        WHERE c.depth < ${THREAD_CONTEXT_DEPTH}
     )
-    SELECT actor_name AS "actorName", body FROM chain WHERE depth > 0 ORDER BY depth DESC
+    SELECT actor_name AS "actorName", actor_source AS "actorSource", body
+      FROM chain WHERE depth > 0 ORDER BY depth DESC
   `);
-  const ancestors = rows as unknown as { actorName: string | null; body: string | null }[];
+  const ancestors = rows as unknown as {
+    actorName: string | null;
+    actorSource: string | null;
+    body: string | null;
+  }[];
   if (ancestors.length === 0) return null;
-  return ancestors.map((a) => `${a.actorName ?? 'Unknown'}: ${a.body ?? ''}`).join('\n\n');
+  return ancestors
+    .map((a) => `${actorText(a.actorName, a.actorSource) ?? 'Unknown'}: ${a.body ?? ''}`)
+    .join('\n\n');
 }
 
-// A run canceled while it was in flight keeps that outcome: each of these writes only
-// where the row is still 'pending'.
+// Cancellation, deletion or a new claim ends the current attempt.
+export async function runEnded(id: number, attempt: number): Promise<boolean> {
+  const [row] = await db
+    .select({ id: agentRun.id })
+    .from(agentRun)
+    .where(pendingAttempt(id, attempt));
+  return !row;
+}
+
+// A slow attempt must not finish or reschedule a run another replica has reclaimed.
+function pendingAttempt(id: number, attempt?: number) {
+  return and(
+    eq(agentRun.id, id),
+    eq(agentRun.status, 'pending'),
+    attempt == null
+      ? undefined
+      : and(eq(agentRun.attempts, attempt), isNotNull(agentRun.claimedAt)),
+  );
+}
+
+// Only a run whose model has opted in needs the extra lease time.
+export async function reserveModelWait(id: number, attempt: number, seconds: number) {
+  const [row] = await db
+    .update(agentRun)
+    .set({ nextAttemptAt: sql`${agentRun.nextAttemptAt} + make_interval(secs => ${seconds})` })
+    .where(and(pendingAttempt(id, attempt), gt(agentRun.nextAttemptAt, sql`now()`)))
+    .returning({ id: agentRun.id });
+  return row != null;
+}
 
 // `usage` is what the last model call of the run read and wrote. Null where the model
 // reports none, which the run history shows as a dash.
@@ -435,24 +510,31 @@ export async function markRunSuccess(
   id: number,
   output: string,
   usage: { inputTokens: number; outputTokens: number } | null,
-): Promise<void> {
+  attempt?: number,
+): Promise<boolean> {
   const rows = await db
     .update(agentRun)
     .set({
       status: 'success',
       executionStartedAt: null,
-      output,
+      output: await limitAnswer(output),
       lastError: null,
       inputTokens: usage?.inputTokens ?? null,
       outputTokens: usage?.outputTokens ?? null,
       finishedAt: new Date(),
     })
-    .where(and(eq(agentRun.id, id), eq(agentRun.status, 'pending')))
+    .where(pendingAttempt(id, attempt))
     .returning({ id: agentRun.id });
   await emitRunsFinished(rows.map((row) => row.id));
+  return rows.length > 0;
 }
 
-export async function scheduleRunRetry(id: number, delayMs: number, error: string): Promise<void> {
+export async function scheduleRunRetry(
+  id: number,
+  delayMs: number,
+  error: string,
+  attempt?: number,
+): Promise<void> {
   const delaySeconds = Math.max(1, Math.ceil(delayMs / 1000));
   await db
     .update(agentRun)
@@ -461,24 +543,30 @@ export async function scheduleRunRetry(id: number, delayMs: number, error: strin
       executionStartedAt: null,
       claimedAt: null,
       nextAttemptAt: sql`now() + make_interval(secs => ${delaySeconds})`,
-      lastError: error.slice(0, 500),
+      lastError: limitError(error),
     })
-    .where(and(eq(agentRun.id, id), eq(agentRun.status, 'pending')));
+    .where(pendingAttempt(id, attempt));
 }
 
-export async function markRunFailed(id: number, error: string, output?: string): Promise<void> {
+export async function markRunFailed(
+  id: number,
+  error: string,
+  output?: string,
+  attempt?: number,
+): Promise<boolean> {
   const rows = await db
     .update(agentRun)
     .set({
       status: 'failed',
       executionStartedAt: null,
-      lastError: error.slice(0, 500),
-      ...(output ? { output } : {}),
+      lastError: limitError(error),
+      ...(output ? { output: await limitAnswer(output) } : {}),
       finishedAt: new Date(),
     })
-    .where(and(eq(agentRun.id, id), eq(agentRun.status, 'pending')))
+    .where(pendingAttempt(id, attempt))
     .returning({ id: agentRun.id });
   await emitRunsFinished(rows.map((row) => row.id));
+  return rows.length > 0;
 }
 
 // Puts a claimed run back in the queue without spending the attempt, for a run the
@@ -521,6 +609,54 @@ export const executionState = sql<'queued' | 'running' | 'success' | 'failed' | 
     WHEN ${agentRun.executionStartedAt} IS NOT NULL AND ${agentRun.nextAttemptAt} > now()
       THEN 'running'
     ELSE 'queued' END`;
+
+export const QUEUED_POLL_SECONDS = 10;
+const MIN_POLL_SECONDS = 5;
+const MAX_POLL_SECONDS = 30;
+
+// When a caller waiting for a run should read it again. A running run is read again after
+// a quarter of the time it has run so far, so a short one answers soon and a long one is
+// read twice a minute; a run waiting out a retry, when the retry is due. None once it ended.
+export function pollAfterSeconds(
+  run: {
+    executionState: AgentRunRow['executionState'];
+    executionStartedAt: Date | null;
+    nextAttemptAt: Date;
+    lastError: string | null;
+  },
+  now = Date.now(),
+): number | undefined {
+  const bounded = (seconds: number) =>
+    Math.min(MAX_POLL_SECONDS, Math.max(MIN_POLL_SECONDS, Math.round(seconds)));
+  if (run.executionState === 'running' && run.executionStartedAt) {
+    return bounded((now - run.executionStartedAt.getTime()) / 4000);
+  }
+  if (run.executionState !== 'queued') return undefined;
+  const retryInMs = run.nextAttemptAt.getTime() - now;
+  return run.lastError != null && retryInMs > 0 ? bounded(retryInMs / 1000) : QUEUED_POLL_SECONDS;
+}
+
+export async function getAgentRunResult(runId: number) {
+  const [row] = await db
+    .select({
+      executionState,
+      executionStartedAt: agentRun.executionStartedAt,
+      nextAttemptAt: agentRun.nextAttemptAt,
+      lastError: agentRun.lastError,
+      output: agentRun.output,
+    })
+    .from(agentRun)
+    .where(eq(agentRun.id, runId));
+  if (!row) return null;
+  const retryAfterSeconds = pollAfterSeconds(row);
+  return {
+    runId,
+    status: row.executionState,
+    output: row.output,
+    error: row.lastError,
+    ...(retryAfterSeconds === undefined ? {} : { retryAfterSeconds }),
+  };
+}
 
 export async function markRunExecuting(
   id: number,
@@ -570,6 +706,8 @@ export interface AgentRunRow {
   documentId: number | null;
   // Null for a document that is private now, whose title is its owner's alone.
   documentTitle: string | null;
+  initiativeId: number | null;
+  initiativeTitle: string | null;
   prompt: string;
   attempts: number;
   lastError: string | null;
@@ -577,6 +715,7 @@ export interface AgentRunRow {
   // printed. Null until the run finishes.
   output: string | null;
   contextTokens?: number;
+  receivedAt: string | null;
   nextAttemptAt: string;
   createdAt: string;
 }
@@ -603,9 +742,11 @@ export interface AgentRunPage {
 //
 // An agent works in several projects of its team and a run carries the one it ran in,
 // so `projectIds` bounds the page to the projects the reader may see. Omitted, it
-// reads every project — only a caller who runs the team passes nothing.
+// reads every project — only a caller who runs the team passes nothing. A run from a
+// document private from the reader is left out.
 export async function listAgentRuns(
   agentId: number,
+  viewerId: string,
   opts: { before?: number; limit?: number; projectIds?: number[] } = {},
 ): Promise<AgentRunPage> {
   if (opts.projectIds?.length === 0) return { items: [], nextCursor: null };
@@ -619,12 +760,15 @@ export async function listAgentRuns(
       issueId: agentRun.issueId,
       documentId: agentRun.documentId,
       documentTitle: projectDocument.title,
+      initiativeId: agentRun.initiativeId,
+      initiativeTitle: initiative.title,
       prompt: agentRun.prompt,
       attempts: agentRun.attempts,
       lastError: agentRun.lastError,
       output: agentRun.output,
       inputTokens: agentRun.inputTokens,
       outputTokens: agentRun.outputTokens,
+      receivedAt: agentRun.receivedAt,
       nextAttemptAt: agentRun.nextAttemptAt,
       createdAt: agentRun.createdAt,
       issueSeq: issue.sequenceNumber,
@@ -634,13 +778,12 @@ export async function listAgentRuns(
     .from(agentRun)
     .leftJoin(issue, eq(issue.id, agentRun.issueId))
     .leftJoin(project, eq(project.id, issue.projectId))
-    .leftJoin(
-      projectDocument,
-      and(eq(projectDocument.id, agentRun.documentId), eq(projectDocument.isPrivate, false)),
-    )
+    .leftJoin(projectDocument, eq(projectDocument.id, agentRun.documentId))
+    .leftJoin(initiative, eq(initiative.id, agentRun.initiativeId))
     .where(
       and(
         eq(agentRun.agentId, agentId),
+        await runVisibleTo(viewerId),
         opts.projectIds ? inArray(agentRun.projectId, opts.projectIds) : undefined,
         opts.before ? lt(agentRun.id, opts.before) : undefined,
       ),
@@ -660,11 +803,14 @@ export async function listAgentRuns(
       issueTitle: r.issueTitle ?? null,
       documentId: r.documentId,
       documentTitle: r.documentTitle,
+      initiativeId: r.initiativeId,
+      initiativeTitle: r.initiativeTitle,
       prompt: r.prompt,
       attempts: r.attempts,
       lastError: r.lastError,
       output: r.output,
       ...contextTokensOf(r),
+      receivedAt: r.receivedAt ? iso(r.receivedAt) : null,
       nextAttemptAt: iso(r.nextAttemptAt),
       createdAt: iso(r.createdAt),
     })),

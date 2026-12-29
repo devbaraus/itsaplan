@@ -1,3 +1,5 @@
+import { isCalendarDay } from './schemas';
+
 // Shared helpers for the planner API (projects, issues, and their dependent
 // entities). Each feature folder under modules/ holds a service.ts (Drizzle data
 // access) and an index.ts (Elysia routes) that exposes it over HTTP.
@@ -7,12 +9,15 @@
 //
 // `code` names the failure for a caller that has to branch on it rather than show
 // the message — an agent moving issues without a human watching. Most failures
-// leave it unset: the status and the message are enough to render.
+// leave it unset: the status and the message are enough to render. `details` adds
+// fields to the body for a client that shows more than the message.
 export class HttpError extends Error {
   constructor(
     public status: number,
     message: string,
     public code?: string,
+    public headers?: Record<string, string>,
+    public details?: Record<string, unknown>,
   ) {
     super(message);
   }
@@ -37,6 +42,25 @@ export function instantParam(name: string, value: string | undefined): Date | un
   return at;
 }
 
+// A calendar day from a query string. Empty means not set, as in instantParam.
+export function dayParam(name: string, value: string | undefined): string | undefined {
+  if (!value) return undefined;
+  if (!isCalendarDay(value)) throw new HttpError(400, `${name} is not a valid YYYY-MM-DD date`);
+  return value;
+}
+
+// The items grouped by `key`, each group in the order of the items.
+export function groupBy<T, K>(items: T[], key: (item: T) => K): Map<K, T[]> {
+  const out = new Map<K, T[]>();
+  for (const item of items) {
+    const k = key(item);
+    const group = out.get(k);
+    if (group) group.push(item);
+    else out.set(k, [item]);
+  }
+  return out;
+}
+
 // numeric columns come back as strings; coerce to a JS number.
 export const num = (value: unknown): number => (value == null ? 0 : Number(value));
 
@@ -44,22 +68,38 @@ export const num = (value: unknown): number => (value == null ? 0 : Number(value
 export const numOrNull = (value: string | null): number | null =>
   value == null ? null : Number(value);
 
-// Escapes the five characters that are significant in HTML/XML text, so a value
-// (an issue title, a user name) is safe to interpolate into an HTML email body or a
-// Telegram HTML message.
-export function escapeHtml(s: string): string {
-  return s
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
+// The largest value of a Postgres integer column. Postgres refuses a larger parameter
+// for one (22003), and no row holds it.
+export const PG_INT_MAX = 2_147_483_647;
+
+// The term with its LIKE wildcards escaped, so a query with a % in it looks for that
+// character.
+export function escapeLike(term: string): string {
+  return term.replace(/([\\%_])/g, '\\$1');
 }
 
-// The ILIKE pattern for the term. The wildcards a member types are escaped, so a query
-// with a % in it looks for that character.
+// The ILIKE pattern for a term anywhere in the text.
 export function likePattern(term: string): string {
-  return `%${term.replace(/([\\%_])/g, '\\$1')}%`;
+  return `%${escapeLike(term)}%`;
+}
+
+// Postgres holds no NUL character, in text (22021) or in jsonb (22P05), and jsonb holds no
+// half of a UTF-16 surrogate pair. A runner forwards what its command printed, and a model
+// or a tool returns what it likes: either would fail the write on every retry of the batch.
+// Each one becomes U+FFFD, in any string or object key at any depth.
+const LONE_SURROGATE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g;
+
+export function storable<T>(value: T): T {
+  if (typeof value === 'string') {
+    return value.replaceAll('\u0000', '\uFFFD').replace(LONE_SURROGATE, '\uFFFD') as T;
+  }
+  if (Array.isArray(value)) return value.map(storable) as T;
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(
+      Object.entries(value).map(([key, item]) => [storable(key), storable(item)]),
+    ) as T;
+  }
+  return value;
 }
 
 // The Postgres SQLSTATE of a driver error. Drizzle wraps the driver error in a
@@ -86,21 +126,45 @@ export function rethrowDuplicate(err: unknown, what: string): never {
   throw err;
 }
 
+interface UnionSchema {
+  type?: string;
+  const?: unknown;
+  anyOf?: UnionSchema[];
+}
+
+interface ValidationFault {
+  summary?: string;
+  schema?: UnionSchema;
+}
+
+const unionValues = ({ anyOf, type, const: value }: UnionSchema): unknown[] =>
+  anyOf ? anyOf.flatMap(unionValues) : [type === 'null' ? null : value];
+
+// Elysia names the members of a union by their type: "should be one of: 'string', 'string'".
+// A union of literals is answered with their values.
+function validationSummary(fault: ValidationFault): string | undefined {
+  const values = unionValues(fault.schema ?? {});
+  if (values.includes(undefined)) return fault.summary;
+  const listed = values.map((value) => JSON.stringify(value)).join(', ');
+  return fault.summary?.replace(/(?<=should be one of: ).*/, () => listed);
+}
+
 // The status and the { error } body the planner answers an error with. `code` is the
 // one Elysia hands to onError.
 export function errorAnswer(
   code: unknown,
   error: unknown,
-): { status: number; body: { error: string; code?: string } } {
+): { status: number; body: { error: string; code?: string } & Record<string, unknown> } {
   if (error instanceof HttpError) {
     const body = error.code ? { error: error.message, code: error.code } : { error: error.message };
-    return { status: error.status, body };
+    return { status: error.status, body: { ...error.details, ...body } };
   }
   if (code === 'VALIDATION') {
     // The validator's first message is enough for the UI; the full report is
     // large JSON that the client would just show verbatim.
-    const first = (error as { all?: { summary?: string }[] }).all?.[0]?.summary;
-    return { status: 400, body: { error: first ?? 'Invalid request body' } };
+    const [first] = (error as { all?: ValidationFault[] }).all ?? [];
+    const summary = first && validationSummary(first);
+    return { status: 400, body: { error: summary ?? 'Invalid request body' } };
   }
   if (code === 'NOT_FOUND') return { status: 404, body: { error: 'Not found' } };
   if (pgErrorCode(error) === '23505') {
@@ -109,13 +173,4 @@ export function errorAnswer(
   // drizzle puts the failed statement and its parameters in the message, and the public
   // routes would hand that to anyone.
   return { status: 500, body: { error: 'Internal server error' } };
-}
-
-// Reads a positive integer from an environment variable, falling back to the default
-// when unset, empty, or not a positive finite number.
-export function intEnv(name: string, fallback: number): number {
-  const raw = process.env[name];
-  if (raw == null || raw === '') return fallback;
-  const n = Number(raw);
-  return Number.isFinite(n) && n > 0 ? n : fallback;
 }

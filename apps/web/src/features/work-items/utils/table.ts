@@ -1,5 +1,6 @@
 import type { CustomField } from '@/lib/api/endpoints/customFields';
 import type { BoardIssue, Issue } from '@/lib/api/endpoints/issues';
+import type { PinnedRow } from '@/utils/pinnedRows';
 import {
   groupIssues,
   mergeAssign,
@@ -15,11 +16,13 @@ import {
   type DisplayProperty,
   type PropertyKey,
 } from '@/utils/viewSettings';
+import { isSubgroupFolded } from './subgroupFold';
 
-// The grid columns after the (always-present) title cell. 'id' is not here — the
-// identifier renders inside the title cell.
-export type TableColumn = Exclude<DisplayProperty, 'id'>;
+// The grid columns after the (always-present) title cell. 'source' and 'id' are not
+// here — the source's mark and the identifier render inside the title cell.
+export type TableColumn = Exclude<DisplayProperty, 'source' | 'id'>;
 export const COLUMN_META: Record<TableColumn, { width: string }> = {
+  project: { width: 'minmax(120px,180px)' },
   status: { width: '130px' },
   statusAge: { width: '88px' },
   priority: { width: '88px' },
@@ -31,6 +34,7 @@ export const COLUMN_META: Record<TableColumn, { width: string }> = {
   labels: { width: 'minmax(120px,220px)' },
   estimatePoints: { width: '110px' },
   estimateTime: { width: '88px' },
+  loggedTime: { width: '88px' },
   startDate: { width: '96px' },
   dueDate: { width: '96px' },
   created: { width: '96px' },
@@ -61,6 +65,13 @@ export function collapsedKey(projectId: number, group: string, subgroup: string)
   return `kanban-table-collapsed:${projectId}:${group}:${subgroup}`;
 }
 
+// The height of the column headers, which the pinned groups stay under.
+export const COLUMN_HEADER_H = 33;
+
+// The empty room above a sub-group that stands apart: under its group's header, and under
+// another sub-group. It scrolls away under the group's pinned header, so it is no taller.
+export const blockGap = (opensGroup: boolean): number => (opensGroup ? 8 : 32);
+
 // The list is flattened to one array of section headers and issue rows, then
 // virtualized in a single scroll container, so a large backlog renders only the
 // rows in (and near) the viewport. `index` on a row is its position within its
@@ -80,6 +91,8 @@ export type FlatItem =
   | {
       kind: 'subheader';
       sub: IssueGroup;
+      // The empty room above the row, 0 unless the sub-groups stand apart.
+      gap: number;
       count: number;
       assign: GroupAssign | null;
       bucket: Issue[];
@@ -95,7 +108,25 @@ export type FlatItem =
     }
   // The last row of an expanded section: creates an issue in it. `assign` is what
   // the new issue takes to land there.
-  | { kind: 'add'; assign: GroupAssign | null; dropKey: string };
+  | { kind: 'add'; assign: GroupAssign | null; bucket: Issue[]; dropKey: string };
+
+export function tableItemKey(item: FlatItem): string {
+  switch (item.kind) {
+    case 'header':
+      return `h${item.group.key}`;
+    case 'subheader':
+      return `s${item.dropKey}`;
+    case 'add':
+      return `a${item.dropKey}`;
+    case 'row':
+      return `r${item.issue.id}`;
+  }
+}
+
+export function tablePinnedRow(item: FlatItem): PinnedRow | null {
+  if (item.kind === 'header') return { level: 0, gap: 0 };
+  return item.kind === 'subheader' ? { level: 1, gap: item.gap } : null;
+}
 
 // Flatten the (optionally two-level) grouping into the virtualized item list. A
 // row's drop `assign` and `bucket` come from the cell it sits in, so the
@@ -125,7 +156,7 @@ export function buildTableItems({
     sorted.forEach((issue, index) =>
       items.push({ kind: 'row', issue, index, assign: null, bucket: sorted, dropKey: 'all' }),
     );
-    if (canAddTo(null)) items.push({ kind: 'add', assign: null, dropKey: 'all' });
+    if (canAddTo(null)) items.push({ kind: 'add', assign: null, bucket: sorted, dropKey: 'all' });
   } else if (!subgrouped) {
     const issuesByGroup = groupIssues(groups, sorted, settings.group);
     for (const group of groups) {
@@ -151,12 +182,13 @@ export function buildTableItems({
           }),
         );
         if (group.assign && canAddTo(group.assign)) {
-          items.push({ kind: 'add', assign: group.assign, dropKey: group.key });
+          items.push({ kind: 'add', assign: group.assign, bucket: issues, dropKey: group.key });
         }
       }
     }
   } else {
     const nested = nestIssues(groups, subGroups, sorted, settings.group, settings.subgroup);
+    const bySubGroup = groupIssues(subGroups, sorted, settings.subgroup);
     for (const group of groups) {
       const inner = nested.get(group.key)!;
       // The bucket a drop onto the collapsed group header appends to: every
@@ -179,21 +211,25 @@ export function buildTableItems({
         const issues = inner.get(sg.key) ?? [];
         if (!settings.showEmptyGroups && issues.length === 0) continue;
         const key = subgroupKey(group.key, sg.key);
-        const assign = mergeAssign(group.assign, sg.assign);
+        const assign = mergeAssign(
+          { assign: group.assign, issues: allIssues },
+          { assign: sg.assign, issues: bySubGroup.get(sg.key) ?? [] },
+        );
         items.push({
           kind: 'subheader',
           sub: sg,
+          gap: settings.separateGroups ? blockGap(items.at(-1)?.kind === 'header') : 0,
           count: issues.length,
           assign,
           bucket: issues,
           dropKey: key,
         });
-        if (collapsed.has(key)) continue;
+        if (isSubgroupFolded(collapsed, key, issues.length)) continue;
         issues.forEach((issue, index) =>
           items.push({ kind: 'row', issue, index, assign, bucket: issues, dropKey: key }),
         );
         if (group.assign && sg.assign && canAddTo(assign)) {
-          items.push({ kind: 'add', assign, dropKey: key });
+          items.push({ kind: 'add', assign, bucket: issues, dropKey: key });
         }
       }
     }
@@ -207,9 +243,9 @@ export function buildTableItems({
 const CUSTOM_COLUMN_WIDTH = 'minmax(120px,180px)';
 const MARKDOWN_COLUMN_WIDTH = 'minmax(280px,480px)';
 
-// Title column: flexible but capped, so it does not stretch across the whole
-// table when few columns are shown; leftover width stays to the right.
-const TITLE_COLUMN_WIDTH = 'minmax(220px,520px)';
+// Title column: takes the width the other columns leave, so the last column ends at
+// the end edge, under the section's add button.
+const TITLE_COLUMN_WIDTH = 'minmax(220px,1fr)';
 
 // A resolved Table column, either a built-in property or a custom field. The
 // order of these follows settings.properties (reorderable in the Display panel).
@@ -251,8 +287,8 @@ function minTableWidth(tracks: string[]): number {
 }
 
 // The table layout derived from the display settings: the ordered columns (each
-// enabled built-in — except 'id', which lives in the title cell — or existing
-// custom field, in settings.properties order), the CSS grid template, the
+// enabled built-in — except 'source' and 'id', which live in the title cell — or
+// existing custom field, in settings.properties order), the CSS grid template, the
 // scroll min-width, and whether cells should top-align (a markdown column can
 // make a row tall).
 interface TableLayout {
@@ -262,8 +298,8 @@ interface TableLayout {
   alignTop: boolean;
 }
 
-// The columns `properties` names, in its order: each built-in but 'id', and each
-// custom field found in `customFields`. Any other key is dropped.
+// The columns `properties` names, in its order: each built-in but 'source' and 'id',
+// and each custom field found in `customFields`. Any other key is dropped.
 export function orderedColumns(
   properties: PropertyKey[],
   customFields: CustomField[],

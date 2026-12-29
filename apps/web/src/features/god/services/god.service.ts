@@ -22,7 +22,11 @@ import {
   type EmailDraft,
   type EmailTemplatesBody,
   type SharingSettings,
+  type ApiDocsSettings,
+  type ApiKeySettingsBody,
+  type JobSettingsPatch,
   getInstanceAuthSettings,
+  listJoinTargets,
   updateInstanceAuthSettings,
   getInstanceEmailSettings,
   updateInstanceEmailSettings,
@@ -32,6 +36,12 @@ import {
   getInstanceOidcSettings,
   updateInstanceOidcSettings,
   getInstanceTelegramSettings,
+  getInstanceSlackSettings,
+  updateInstanceSlackSettings,
+  type InstanceSlackSettingsPatch,
+  getInstanceDiscordSettings,
+  updateInstanceDiscordSettings,
+  type InstanceDiscordSettingsPatch,
   updateInstanceTelegramSettings,
   getInstanceProjectDefaults,
   updateInstanceProjectDefaults,
@@ -43,10 +53,16 @@ import {
   updateEmailTemplates,
   getInstanceSharingSettings,
   updateInstanceSharingSettings,
+  getInstanceApiDocsSettings,
+  updateInstanceApiDocsSettings,
+  getInstanceApiKeySettings,
+  updateInstanceApiKeySettings,
   getInstanceEmbedSites,
   updateInstanceEmbedSites,
   getInstanceStorageSettings,
   updateInstanceStorageSettings,
+  getInstanceJobSettings,
+  updateInstanceJobSettings,
   listInstanceUsers,
   setInstanceUserActive,
   getInstanceUser,
@@ -77,11 +93,16 @@ function invalidateSignInMethods(qc: ReturnType<typeof useQueryClient>): void {
   void qc.invalidateQueries({ queryKey: qk.authConfig });
 }
 
-export function useInstanceAuthSettingsQuery() {
+export function useInstanceAuthSettingsQuery(enabled = true) {
   return useQuery({
     queryKey: qk.instanceAuthSettings,
     queryFn: () => getInstanceAuthSettings(),
+    enabled,
   });
+}
+
+export function useJoinTargetsQuery() {
+  return useQuery({ queryKey: qk.joinTargets, queryFn: listJoinTargets });
 }
 
 export function useUpdateInstanceAuthSettings() {
@@ -158,6 +179,47 @@ export function useUpdateInstanceOidcSettings() {
   });
 }
 
+// The instance Slack app every workspace sends Slack notifications through unless it set
+// one of its own. Saving it changes where the projects' Slack notifications go.
+export function useInstanceSlackSettingsQuery() {
+  return useQuery({
+    queryKey: qk.instanceSlackSettings,
+    queryFn: () => getInstanceSlackSettings(),
+  });
+}
+
+export function useUpdateInstanceSlackSettings() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (patch: InstanceSlackSettingsPatch) => updateInstanceSlackSettings(patch),
+    onSuccess: (data) => {
+      qc.setQueryData(qk.instanceSlackSettings, data);
+      void qc.invalidateQueries({ queryKey: qk.slackAccounts });
+      void qc.invalidateQueries({ queryKey: qk.notificationPreferences });
+    },
+  });
+}
+
+// The instance Discord application, the same way as the Slack app.
+export function useInstanceDiscordSettingsQuery() {
+  return useQuery({
+    queryKey: qk.instanceDiscordSettings,
+    queryFn: () => getInstanceDiscordSettings(),
+  });
+}
+
+export function useUpdateInstanceDiscordSettings() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (patch: InstanceDiscordSettingsPatch) => updateInstanceDiscordSettings(patch),
+    onSuccess: (data) => {
+      qc.setQueryData(qk.instanceDiscordSettings, data);
+      void qc.invalidateQueries({ queryKey: qk.discordAccount });
+      void qc.invalidateQueries({ queryKey: qk.notificationPreferences });
+    },
+  });
+}
+
 // The instance Telegram bot: the bot users link their accounts through, and the
 // default sender for Telegram notifications.
 export function useInstanceTelegramSettingsQuery() {
@@ -177,10 +239,11 @@ export function useUpdateInstanceTelegramSettings() {
 
 // What a new project starts with on this instance. Projects that already exist are
 // untouched by a change here.
-export function useInstanceProjectDefaultsQuery() {
+export function useInstanceProjectDefaultsQuery(enabled: boolean) {
   return useQuery({
     queryKey: qk.instanceProjectDefaults,
     queryFn: () => getInstanceProjectDefaults(),
+    enabled,
   });
 }
 
@@ -192,10 +255,11 @@ export function useUpdateInstanceProjectDefaults() {
   });
 }
 
-export function useInstanceSharingSettingsQuery() {
+export function useInstanceSharingSettingsQuery(enabled: boolean) {
   return useQuery({
     queryKey: qk.instanceSharingSettings,
     queryFn: () => getInstanceSharingSettings(),
+    enabled,
   });
 }
 
@@ -204,6 +268,38 @@ export function useUpdateInstanceSharingSettings() {
   return useMutation({
     mutationFn: (body: SharingSettings) => updateInstanceSharingSettings(body),
     onSuccess: (data) => qc.setQueryData(qk.instanceSharingSettings, data),
+  });
+}
+
+export function useInstanceApiDocsSettingsQuery(enabled: boolean) {
+  return useQuery({
+    queryKey: qk.instanceApiDocsSettings,
+    queryFn: () => getInstanceApiDocsSettings(),
+    enabled,
+  });
+}
+
+export function useUpdateInstanceApiDocsSettings() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (body: ApiDocsSettings) => updateInstanceApiDocsSettings(body),
+    onSuccess: (data) => qc.setQueryData(qk.instanceApiDocsSettings, data),
+  });
+}
+
+export function useInstanceApiKeySettingsQuery(enabled: boolean) {
+  return useQuery({
+    queryKey: qk.instanceApiKeySettings,
+    queryFn: () => getInstanceApiKeySettings(),
+    enabled,
+  });
+}
+
+export function useUpdateInstanceApiKeySettings() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (body: ApiKeySettingsBody) => updateInstanceApiKeySettings(body),
+    onSuccess: (data) => qc.setQueryData(qk.instanceApiKeySettings, data),
   });
 }
 
@@ -237,10 +333,11 @@ export function useTestEmailDraft() {
 }
 
 // What applies to every team's agents: how long their run traces are kept.
-export function useInstanceAgentSettingsQuery() {
+export function useInstanceAgentSettingsQuery(enabled: boolean) {
   return useQuery({
     queryKey: qk.instanceAgentSettings,
     queryFn: () => getInstanceAgentSettings(),
+    enabled,
   });
 }
 
@@ -248,15 +345,20 @@ export function useUpdateInstanceAgentSettings() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (body: Partial<AgentSettings>) => updateInstanceAgentSettings(body),
-    onSuccess: (data) => qc.setQueryData(qk.instanceAgentSettings, data),
+    onSuccess: (data, patch) => {
+      qc.setQueryData(qk.instanceAgentSettings, data);
+      if (patch.maxModelWaitSeconds != null)
+        void qc.invalidateQueries({ queryKey: qk.integrations });
+    },
   });
 }
 
 // The sites that may frame the public pages.
-export function useInstanceEmbedSitesQuery() {
+export function useInstanceEmbedSitesQuery(enabled: boolean) {
   return useQuery({
     queryKey: qk.instanceEmbedSites,
     queryFn: () => getInstanceEmbedSites(),
+    enabled,
   });
 }
 
@@ -289,6 +391,22 @@ export function useUpdateInstanceStorageSettings() {
   });
 }
 
+// How the background jobs run: poll intervals, batch sizes, leases and attempts.
+export function useInstanceJobSettingsQuery() {
+  return useQuery({
+    queryKey: qk.instanceJobSettings,
+    queryFn: () => getInstanceJobSettings(),
+  });
+}
+
+export function useUpdateInstanceJobSettings() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (patch: JobSettingsPatch) => updateInstanceJobSettings(patch),
+    onSuccess: (data) => qc.setQueryData(qk.instanceJobSettings, data),
+  });
+}
+
 export interface InstanceUserFilters extends PageParams {
   search: string;
   kind: InstanceUserKind;
@@ -317,14 +435,12 @@ export function useInstanceUserQuery(userId: string) {
 export function useDeleteInstanceUser() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (input: { userId: string; withProjects: boolean }) =>
-      deleteInstanceUser(input.userId, input.withProjects),
-    onSuccess: (_data, input) => {
-      qc.removeQueries({ queryKey: qk.instanceUser(input.userId) });
+    mutationFn: deleteInstanceUser,
+    onSuccess: (_data, userId) => {
+      qc.removeQueries({ queryKey: qk.instanceUser(userId) });
       void qc.invalidateQueries({ queryKey: qk.anyInstanceUsers });
-      // Deleting the projects the user owned alone changes the sidebar's project
-      // list and every project-scoped list the session holds.
-      if (input.withProjects) void qc.invalidateQueries({ queryKey: qk.projects });
+      // What the account owned alone passes to its workspace's owner, who may be the reader.
+      void qc.invalidateQueries({ queryKey: qk.projects });
     },
   });
 }

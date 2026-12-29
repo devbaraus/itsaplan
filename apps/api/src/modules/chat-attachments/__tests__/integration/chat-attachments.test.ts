@@ -1,12 +1,13 @@
 import { describe, it, expect, beforeEach } from 'bun:test';
 import { readFileSync } from 'node:fs';
+import JSZip from 'jszip';
 import { api, authedApi, createProject } from '#tests/helpers/app';
 import { signUpTestUser } from '#tests/helpers/auth';
 import { resetDb } from '#tests/helpers/db';
 
 // Chat attachments: the upload and read routes behind the upload_chat_attachment
-// and read_chat_attachment MCP tools, and the public download route the chat
-// message links to. Needs RustFS like the attachments suite.
+// and read_chat_attachment MCP tools, and the download route the chat message
+// links to. Needs RustFS like the attachments suite.
 
 async function setup() {
   const owner = await signUpTestUser();
@@ -99,8 +100,8 @@ describe('chat attachments', () => {
     expect(read.data!.text).toContain('# Release Notes');
     expect(read.data!.text).toContain('accepts documents as well as spreadsheets');
 
-    // The public link serves the markdown, not the discarded PDF.
-    const raw = await api['chat-attachments']({ publicId: uploaded.data!.id }).raw.get({
+    // The link serves the markdown, not the discarded PDF.
+    const raw = await asOwner['chat-attachments']({ publicId: uploaded.data!.id }).raw.get({
       query: { download: '1' },
     });
     expect(String(raw.data)).toBe(read.data!.text!);
@@ -111,6 +112,26 @@ describe('chat attachments', () => {
     const refused = await uploadPdf(asOwner, 'scanned.pdf');
     expect(refused.status).toBe(400);
     expect(refused.error!.value).toMatchObject({ error: expect.stringContaining('no text layer') });
+  });
+
+  // A spreadsheet well under the upload limit can unpack to far more. It is refused before
+  // the parser holds it in memory.
+  it('refuses a spreadsheet that unpacks past the attachment size limit', async () => {
+    const { asOwner } = await setup();
+    const zip = new JSZip();
+    zip.file('xl/worksheets/sheet1.xml', Buffer.alloc(26 * 1024 * 1024, 'a'));
+    const bomb = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
+    expect(bomb.length).toBeLessThan(1024 * 1024);
+
+    const uploaded = await asOwner.projects({ projectKey: 'MKT' })['chat-attachments'].post({
+      filename: 'report.xlsx',
+      contentBase64: bomb.toString('base64'),
+      contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    });
+    expect(uploaded.status).toBe(201);
+    const read = await asOwner['chat-attachments']({ publicId: uploaded.data!.id }).get();
+    expect(read.status).toBe(413);
+    expect(read.error!.value).toMatchObject({ error: 'The file unpacks to more than 25 MB' });
   });
 
   it('rejects an empty upload', async () => {
@@ -151,29 +172,31 @@ describe('chat attachments', () => {
     expect(read.status).toBe(403);
   });
 
-  it('serves the raw bytes to anyone with the link', async () => {
+  it('serves the raw bytes to a member of the project and to nobody else', async () => {
     const { asOwner } = await setup();
     const uploaded = await upload(asOwner, 'tasks.csv', 'Task\nOnly');
+    const file = { publicId: uploaded.data!.id };
 
-    // The raw route is public: fetch it with the anonymous client (no session).
-    const raw = await api['chat-attachments']({ publicId: uploaded.data!.id }).raw.get({
-      query: { download: '1' },
-    });
+    const raw = await asOwner['chat-attachments'](file).raw.get({ query: { download: '1' } });
     expect(raw.status).toBe(200);
     expect(String(raw.data)).toBe('Task\nOnly');
     expect(raw.response.headers.get('content-disposition')).toContain('attachment');
     expect(raw.response.headers.get('x-content-type-options')).toBe('nosniff');
 
-    const gone = await api['chat-attachments']({
+    expect((await api['chat-attachments'](file).raw.get()).status).toBe(401);
+    const outsider = authedApi((await signUpTestUser()).cookie);
+    expect((await outsider['chat-attachments'](file).raw.get()).status).toBe(403);
+
+    const gone = await asOwner['chat-attachments']({
       publicId: '00000000-0000-0000-0000-000000000000',
     }).raw.get();
     expect(gone.status).toBe(404);
   });
 
-  // The route is public, so a malformed id reaching Postgres would answer 500 with
-  // the driver's message to an anonymous caller.
+  // A malformed id reaching Postgres would answer 500 with the driver's message.
   it('returns 400 for a publicId that is not a uuid', async () => {
-    const res = await api['chat-attachments']({ publicId: 'not-a-uuid' }).raw.get();
+    const { asOwner } = await setup();
+    const res = await asOwner['chat-attachments']({ publicId: 'not-a-uuid' }).raw.get();
     expect(res.status).toBe(400);
   });
 });

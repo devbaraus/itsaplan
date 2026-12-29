@@ -2,14 +2,17 @@ import account from '../../messages/en/account.json';
 import agentAnalytics from '../../messages/en/agentAnalytics.json';
 import aiChat from '../../messages/en/aiChat.json';
 import apiKeys from '../../messages/en/apiKeys.json';
+import approvals from '../../messages/en/approvals.json';
 import auth from '../../messages/en/auth.json';
 import common from '../../messages/en/common.json';
 import cycles from '../../messages/en/cycles.json';
 import dashboards from '../../messages/en/dashboards.json';
+import discussions from '../../messages/en/discussions.json';
 import display from '../../messages/en/display.json';
 import documents from '../../messages/en/documents.json';
 import filters from '../../messages/en/filters.json';
 import god from '../../messages/en/god.json';
+import home from '../../messages/en/home.json';
 import inbox from '../../messages/en/inbox.json';
 import initiatives from '../../messages/en/initiatives.json';
 import invite from '../../messages/en/invite.json';
@@ -55,11 +58,13 @@ const coreMessages = {
   filters,
   workItems,
   apiKeys,
+  approvals,
   invite,
   mcp,
   projects,
   aiChat,
   inbox,
+  discussions,
   permissions,
   members,
   cycles,
@@ -75,6 +80,7 @@ const coreMessages = {
   updates,
   whatsNew,
   onboarding,
+  home,
 };
 
 const NAMESPACES = Object.keys(coreMessages) as (keyof typeof coreMessages)[];

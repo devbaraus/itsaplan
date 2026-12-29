@@ -1,36 +1,39 @@
 import { useMemo } from 'react';
 import { DndContext } from '@dnd-kit/core';
-import { toast } from 'sonner';
+import { horizontalListSortingStrategy, SortableContext } from '@dnd-kit/sortable';
 import { useIconHover } from '@animateicons/react';
 import { ChevronDownIcon } from '@animateicons/react/lucide/chevron-down-icon';
 import { EyeIcon } from '@animateicons/react/lucide/eye-icon';
 import { useTranslations } from 'next-intl';
 import {
-  buildGroups,
-  buildMaps,
   groupDefaults,
   groupIssues,
-  positionsAt,
+  reorderStatusColumns,
   sortIssues,
+  statusColumns,
   type WorkItemsViewProps,
   type IssueGroup,
 } from '@/utils/project';
 import type { BoardIssue } from '@/lib/api/endpoints/issues';
 import { isActiveFilterSet } from '@/utils/filters';
+import { useIsPhone } from '@/hooks/useIsPhone';
 import { useBoardDnd } from '../../hooks/useBoardDnd';
-import { useSortedOrderMessage } from '../../hooks/useSortedOrderMessage';
-import { useWipLimitMessage } from '../../hooks/useWipLimitMessage';
-import { countEntering, wipAllows, wipStateFor } from '../../utils/wipLimit';
+import { useMaps } from '../../hooks/useMaps';
+import { useMoveIssues } from '../../hooks/useMoveIssues';
+import { wipStateFor } from '../../utils/wipLimit';
 import { useGroupLabels } from '@/hooks/useGroupLabels';
 import { useStableCallback } from '@/hooks/useStableCallback';
 import { usePermissions } from '@/hooks/usePermissions';
+import { usePublishIssueOrder } from '@/hooks/usePublishIssueOrder';
 import { useSelection } from '../../context/useSelection';
-import { boardCollision, issuesToMove } from '../../utils/kanban';
+import { columnDragId } from '../../utils/dnd';
+import { boardCollision, buildColumnGroups, statusColumnId } from '../../utils/kanban';
 import { GroupDot } from '../shared/GroupDot';
 import { HeaderIconButton } from '../shared/HeaderIconButton';
 import { CardOverlay } from './CardOverlay';
 import { BoardColumn } from './BoardColumn';
 import { CollapsedColumn } from './CollapsedColumn';
+import { SortableBoardColumn } from './SortableBoardColumn';
 import { WipCount } from './WipCount';
 
 // A column with no issues gets the same empty list on every render.
@@ -47,15 +50,23 @@ export default function FlatBoard({
   onOpenIssue,
   onAddIssue,
   readOnly,
+  scoped,
 }: WorkItemsViewProps) {
   const t = useTranslations('workItems');
   const hiddenHeaderHover = useIconHover();
   const groupLabels = useGroupLabels();
-  const sortedOrderMessage = useSortedOrderMessage();
-  const wipLimitMessage = useWipLimitMessage();
-  const dnd = useBoardDnd(project, readOnly);
-  const selection = useSelection();
+  const isPhone = useIsPhone();
   const { can } = usePermissions();
+  const canEdit = can('work_items', 'edit');
+  const canDragColumns = !readOnly && canEdit && settings.group === 'status';
+  const allStatusColumns = useMemo(() => statusColumns(project).map(([c]) => c), [project]);
+  const reorderColumn = useStableCallback((activeId: number, overId: number) => {
+    const next = reorderStatusColumns(allStatusColumns, settings.statusOrder, activeId, overId);
+    onSettingsChange({ ...settings, statusOrder: next });
+  });
+  const dnd = useBoardDnd(readOnly, canDragColumns ? reorderColumn : undefined);
+  const moveIssues = useMoveIssues(project, settings.sort, columnCounts, settings.statusOrder);
+  const selection = useSelection();
   const filtered = isActiveFilterSet(filters);
 
   // Hidden columns are stored in the view's display (settings.hiddenGroups). A
@@ -91,18 +102,18 @@ export default function FlatBoard({
   // The board's data is memoized on its inputs, so a render of the page that changes
   // none of them hands the memoized columns and cards the same objects.
   const groups = useMemo(
-    () => buildGroups(project, settings.group, groupLabels, filters),
-    [project, settings.group, groupLabels, filters],
+    () => buildColumnGroups(project, settings.group, groupLabels, filters, settings.statusOrder),
+    [project, settings.group, groupLabels, filters, settings.statusOrder],
   );
   const sorted = useMemo(
-    () => sortIssues(project.issues, settings.sort, project),
-    [project, settings.sort],
+    () => sortIssues(project.issues, settings.sort, project, settings.statusOrder),
+    [project, settings.sort, settings.statusOrder],
   );
   const issuesByGroup = useMemo(
     () => groupIssues(groups, sorted, settings.group),
     [groups, sorted, settings.group],
   );
-  const maps = useMemo(() => buildMaps(project), [project]);
+  const maps = useMaps(project);
   const wipByGroup = useMemo(
     () => new Map(groups.map((g) => [g.key, wipStateFor(g.assign, project.columns, columnCounts)])),
     [groups, project.columns, columnCounts],
@@ -122,35 +133,22 @@ export default function FlatBoard({
   const orderedGroups = pinnedGroup
     ? [pinnedGroup, ...visibleGroups.filter((g) => g !== pinnedGroup)]
     : visibleGroups;
+  usePublishIssueOrder(
+    orderedGroups
+      .filter((g) => !collapsedSet.has(g.key))
+      .flatMap((g) => (issuesByGroup.get(g.key) ?? []).map((i) => i.id)),
+  );
 
-  // A reorder inside a column only holds when the view is ordered manually. With
-  // any other sort field, the card returns to the position that the sort gives it.
-  // The board then skips cards that are already in the target column. A drop with
-  // no card left to move is refused, and the reason is shown. A card from another
-  // column is still moved, because that changes the grouping field, not the order.
+  // A drop between two cards only holds when the view is ordered manually; with any
+  // other sort the column alone takes the drop (useMoveIssues).
   const manualOrder = settings.sort.field === 'manual';
 
   const wipOf = (group: IssueGroup) => wipByGroup.get(group.key) ?? null;
 
   const moveIssue = useStableCallback((issueIds: number[], group: IssueGroup, index: number) => {
-    const assign = group.assign;
-    if (!assign) return;
-    const target = issuesByGroup.get(group.key) ?? [];
-    const ids = issuesToMove(issueIds, sorted, target, manualOrder);
-    if (ids.length === 0) {
-      toast.info(sortedOrderMessage(settings.sort.field));
-      return;
+    if (group.assign) {
+      moveIssues(issueIds, group.assign, issuesByGroup.get(group.key) ?? [], index);
     }
-    // The board refuses the move instead of the server, because the move is
-    // optimistic. The card would otherwise appear in the column and then return to
-    // its old column.
-    const wip = wipOf(group);
-    if (wip && !wipAllows(wip, countEntering(ids, sorted, group))) {
-      toast.info(wipLimitMessage(group.name, wip.limit));
-      return;
-    }
-    const positions = positionsAt(target, index, ids.length);
-    ids.forEach((id, n) => dnd.move(id, assign, positions[n]));
   });
 
   const addIssueTo = useStableCallback((group: IssueGroup) =>
@@ -160,101 +158,128 @@ export default function FlatBoard({
   const collapseGroup = useStableCallback((group: IssueGroup) => setCollapsed(group.key, true));
   const togglePinGroup = useStableCallback((group: IssueGroup) => togglePin(group.key));
 
+  const sortableGroups =
+    canDragColumns && !isPhone
+      ? orderedGroups.filter((g) => g !== pinnedGroup && statusColumnId(g) != null)
+      : [];
+  const canReorderColumns =
+    sortableGroups.length > 1 && sortableGroups.some((g) => !collapsedSet.has(g.key));
+  const sortableIds = canReorderColumns
+    ? sortableGroups.map((g) => columnDragId(statusColumnId(g)!))
+    : [];
+
   return (
     <DndContext
       sensors={dnd.sensors}
       collisionDetection={boardCollision}
       onDragStart={dnd.onDragStart}
-      onDragCancel={dnd.onDragCancel}
       onDragEnd={dnd.onDragEnd}
     >
-      <div
-        className="flex h-full gap-3 overflow-x-auto p-4"
-        onClick={() => selection.isSelecting && selection.clear()}
-      >
-        {orderedGroups.map((group) =>
-          collapsedSet.has(group.key) ? (
-            <CollapsedColumn
-              key={group.key}
-              group={group}
-              count={issuesByGroup.get(group.key)?.length ?? 0}
-              wip={wipOf(group)}
-              pinned={group === pinnedGroup}
-              onExpand={() => setCollapsed(group.key, false)}
-              onTogglePin={() => togglePin(group.key)}
-              onAddIssue={() => addIssueTo(group)}
-              readOnly={readOnly}
-            />
-          ) : (
-            <BoardColumn
-              key={group.key}
-              project={project}
-              group={group}
-              issues={issuesByGroup.get(group.key) ?? NO_ISSUES}
-              maps={maps}
-              properties={settings.properties}
-              manualOrder={manualOrder}
-              wip={wipOf(group)}
-              filtered={filtered}
-              boardIssues={sorted}
-              onMoveIssue={moveIssue}
-              onOpenIssue={onOpenIssue}
-              onAddIssue={addIssueTo}
-              onHide={hideGroup}
-              onCollapse={collapseGroup}
-              pinned={group === pinnedGroup}
-              onTogglePin={togglePinGroup}
-              canCreate={can('work_items', 'create')}
-              canEdit={can('work_items', 'edit')}
-              readOnly={readOnly}
-            />
-          ),
-        )}
+      <SortableContext items={sortableIds} strategy={horizontalListSortingStrategy}>
+        <div
+          data-board-row=""
+          data-board-area=""
+          className="flex h-full gap-3 overflow-x-auto p-4"
+          onClick={selection.clear}
+        >
+          {orderedGroups.map((group) => {
+            const collapsed = collapsedSet.has(group.key);
+            const columnId = statusColumnId(group);
+            const node = collapsed ? (
+              <CollapsedColumn
+                key={group.key}
+                group={group}
+                count={issuesByGroup.get(group.key)?.length ?? 0}
+                wip={wipOf(group)}
+                showLimit={!scoped}
+                pinned={group === pinnedGroup}
+                onExpand={() => setCollapsed(group.key, false)}
+                onTogglePin={() => togglePin(group.key)}
+                onAddIssue={() => addIssueTo(group)}
+                readOnly={readOnly}
+              />
+            ) : (
+              <BoardColumn
+                key={group.key}
+                project={project}
+                group={group}
+                issues={issuesByGroup.get(group.key) ?? NO_ISSUES}
+                maps={maps}
+                properties={settings.properties}
+                manualOrder={manualOrder}
+                wip={wipOf(group)}
+                showLimit={!scoped}
+                filtered={filtered}
+                columnCounts={columnCounts}
+                boardIssues={sorted}
+                onMoveIssue={moveIssue}
+                onOpenIssue={onOpenIssue}
+                onAddIssue={addIssueTo}
+                onHide={hideGroup}
+                onCollapse={collapseGroup}
+                pinned={group === pinnedGroup}
+                onTogglePin={togglePinGroup}
+                canCreate={can('work_items', 'create')}
+                canEdit={canEdit}
+                readOnly={readOnly}
+              />
+            );
+            if (!canReorderColumns || group === pinnedGroup || columnId == null) return node;
+            return (
+              <SortableBoardColumn
+                key={group.key}
+                id={columnDragId(columnId)}
+                draggable={!collapsed}
+              >
+                {node}
+              </SortableBoardColumn>
+            );
+          })}
 
-        {hiddenGroups.length > 0 && (
-          <div className="ml-auto w-64 shrink-0 self-start rounded-md border p-2">
-            <div
-              {...hiddenHeaderHover.triggerProps}
-              className="flex w-full items-center gap-1.5 px-1 py-1 text-sm font-medium text-muted-foreground"
-            >
-              <ChevronDownIcon ref={hiddenHeaderHover.ref} size={16} />
-              {settings.group === 'status' ? t('hiddenColumns') : t('hiddenGroups')}
-            </div>
-            <div className="mt-1 flex flex-col gap-1">
-              {hiddenGroups.map((group) => (
-                <div
-                  key={group.key}
-                  className="flex items-center justify-between rounded-md px-2 py-1.5 text-sm hover:bg-accent/40"
-                >
-                  <div className="flex items-center gap-2 text-foreground">
-                    <GroupDot group={group} />
-                    {group.name}
-                    <WipCount
-                      filteredCount={issuesByGroup.get(group.key)?.length ?? 0}
-                      wip={wipOf(group)}
-                      filtered={filtered}
-                    />
+          {hiddenGroups.length > 0 && (
+            <div className="ml-auto w-64 shrink-0 self-start rounded-md border p-2">
+              <div
+                {...hiddenHeaderHover.triggerProps}
+                className="flex w-full items-center gap-1.5 px-1 py-1 text-sm font-medium text-muted-foreground"
+              >
+                <ChevronDownIcon ref={hiddenHeaderHover.ref} size={16} />
+                {settings.group === 'status' ? t('hiddenColumns') : t('hiddenGroups')}
+              </div>
+              <div className="mt-1 flex flex-col gap-1">
+                {hiddenGroups.map((group) => (
+                  <div
+                    key={group.key}
+                    className="flex items-center justify-between rounded-md px-2 py-1.5 text-sm hover:bg-accent/40"
+                  >
+                    <div className="flex items-center gap-2 text-foreground">
+                      <GroupDot group={group} />
+                      {group.name}
+                      <WipCount
+                        filteredCount={issuesByGroup.get(group.key)?.length ?? 0}
+                        wip={scoped ? null : wipOf(group)}
+                        filtered={filtered}
+                      />
+                    </div>
+                    {!readOnly && (
+                      <HeaderIconButton
+                        icon={EyeIcon}
+                        label={t('show')}
+                        onClick={() => setHidden(group.key, false)}
+                      />
+                    )}
                   </div>
-                  {!readOnly && (
-                    <HeaderIconButton
-                      icon={EyeIcon}
-                      label={t('show')}
-                      onClick={() => setHidden(group.key, false)}
-                    />
-                  )}
-                </div>
-              ))}
+                ))}
+              </div>
             </div>
-          </div>
-        )}
-      </div>
+          )}
+        </div>
+      </SortableContext>
 
       <CardOverlay
-        activeId={dnd.activeId}
-        count={dnd.activeCount}
         issues={project.issues}
         maps={maps}
         properties={settings.properties}
+        groups={canReorderColumns ? orderedGroups : undefined}
       />
     </DndContext>
   );

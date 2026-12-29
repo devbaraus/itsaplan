@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach } from 'bun:test';
 import { eq } from 'drizzle-orm';
-import { db, projectView, projectViewPreference } from '@repo/db';
+import { db, projectView, projectViewPreference, teamRole } from '@repo/db';
 import { deleteAccount } from '#shared/account-deletion';
 import { reorderViews } from '#modules/views/service';
 import { app, authedApi, createProject } from '#tests/helpers/app';
@@ -10,7 +10,8 @@ import { createRole } from '#tests/helpers/roles';
 
 type Client = ReturnType<typeof authedApi>;
 
-// A member whose role has these views permissions, none of the others for views.
+// A member whose role reads work items and has these views permissions, none of the others
+// for views.
 async function addMemberWithViews(
   asOwner: Client,
   views: { read?: boolean; edit?: boolean },
@@ -18,10 +19,15 @@ async function addMemberWithViews(
   const user = await signUpTestUser();
   const role = await createRole(asOwner, 'MKT', {
     name: `Views ${user.userId}`,
-    permissions: {
-      views: { read: !!views.read, create: false, edit: !!views.edit, delete: false },
-    },
+    permissions: { work_items: { read: true }, views: { read: !!views.read } },
   });
+  // A stored role can edit without reading; the API refuses to save one.
+  if (views.edit) {
+    await db
+      .update(teamRole)
+      .set({ permissions: { work_items: { read: true }, views } })
+      .where(eq(teamRole.id, role.data!.id));
+  }
   const invite = await asOwner
     .projects({ projectKey: 'MKT' })
     .invites.post({ email: user.email, role: 'member' });
@@ -217,6 +223,30 @@ describe('views', () => {
 
       const opsList = await asOwner.projects({ projectKey: 'OPS' }).views.get();
       expect(opsList.data).toMatchObject([{ id: ops.id, position: 0 }]);
+    });
+
+    it('places a repeated id at its first place and skips unknown ids', async () => {
+      const { asOwner } = await setupOwnerProject();
+      const a = (await asOwner.projects({ projectKey: 'MKT' }).views.post({ name: 'A' })).data!;
+      const b = (await asOwner.projects({ projectKey: 'MKT' }).views.post({ name: 'B' })).data!;
+
+      const reordered = await asOwner
+        .projects({ projectKey: 'MKT' })
+        .views.reorder.put({ orderedIds: [b.id, 999999, a.id, b.id] });
+      expect(reordered.status).toBe(200);
+      expect(reordered.data?.map((v) => v.id)).toEqual([b.id, a.id]);
+    });
+
+    it('takes up to 1000 ids and refuses more, for the order and the tab row', async () => {
+      const { asOwner } = await setupOwnerProject();
+      const a = (await asOwner.projects({ projectKey: 'MKT' }).views.post({ name: 'A' })).data!;
+      const ids = (count: number) => [a.id, ...Array.from({ length: count - 1 }, (_, i) => -i)];
+      const views = asOwner.projects({ projectKey: 'MKT' }).views;
+
+      expect((await views.reorder.put({ orderedIds: ids(1000) })).status).toBe(200);
+      expect((await views.reorder.put({ orderedIds: ids(1001) })).status).toBe(400);
+      expect((await views['tab-row'].put({ orderedIds: ids(1000) })).status).toBe(200);
+      expect((await views['tab-row'].put({ orderedIds: ids(1001) })).status).toBe(400);
     });
 
     it('rejects a reorder with an empty list', async () => {

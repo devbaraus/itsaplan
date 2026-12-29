@@ -2,23 +2,22 @@ import { useTranslations } from 'next-intl';
 import type { Cycle } from '@/lib/api/endpoints/cycles';
 import { useDeleteCycle } from '@/services/cycles.service';
 import ConfirmDialog from '@/components/common/overlay/ConfirmDialog';
+import { emphasis } from '@/utils/emphasis';
 
 // Confirm deleting a cycle. The issues it holds are not deleted with it — they stay
-// in the project without a cycle.
+// in their projects without a cycle.
 export default function DeleteCycleDialog({
   cycle,
-  projectKey,
   onClose,
   onDeleted,
 }: {
   cycle: Cycle;
-  projectKey: string;
   onClose: () => void;
   onDeleted: () => void;
 }) {
   const t = useTranslations('cycles.delete');
   const tCommon = useTranslations('common');
-  const del = useDeleteCycle(projectKey);
+  const del = useDeleteCycle();
 
   return (
     <ConfirmDialog
@@ -32,7 +31,7 @@ export default function DeleteCycleDialog({
       onClose={onClose}
     >
       <p className="text-sm text-muted-foreground">
-        {t('description', { cycle: cycle.name, count: cycle.progress.total })}
+        {t.rich('description', { cycle: cycle.name, count: cycle.progress.total, ...emphasis })}
       </p>
     </ConfirmDialog>
   );

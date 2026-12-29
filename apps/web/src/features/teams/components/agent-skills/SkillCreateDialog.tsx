@@ -1,6 +1,10 @@
 import { useMemo, useState } from 'react';
 import { Search, TriangleAlert, X } from 'lucide-react';
-import type { GithubSkillCandidate, NewSkillInput } from '@/lib/api/endpoints/agentSkills';
+import type {
+  AgentSkill,
+  GithubSkillCandidate,
+  NewSkillInput,
+} from '@/lib/api/endpoints/agentSkills';
 import Modal from '@/components/common/overlay/Modal';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -35,11 +39,12 @@ function countOccurrences(haystack: string, needle: string): number {
 // picked skill is imported as its own row (SKILL.md plus its markdown references).
 export function SkillCreateDialog({
   teamId,
-  teamName,
+  onCreated,
   onClose,
 }: {
   teamId: number;
-  teamName: string;
+  // Given the skills the dialog created, before it closes.
+  onCreated?: (skills: AgentSkill[]) => void;
   onClose: () => void;
 }) {
   const t = useTranslations('teams.skills');
@@ -136,14 +141,19 @@ export function SkillCreateDialog({
       urls.map((url) => create.mutateAsync({ source: 'github', sourceUrl: url })),
     );
     setBusy(false);
-    if (results.some((r) => r.status === 'fulfilled')) onClose();
+    const created = results.flatMap((r) => (r.status === 'fulfilled' ? [r.value] : []));
+    if (created.length > 0) {
+      onCreated?.(created);
+      onClose();
+    }
   }
 
   async function submitInline() {
     setBusy(true);
     try {
       const input: NewSkillInput = { source, name: name.trim() || null, markdown };
-      await create.mutateAsync(input);
+      const skill = await create.mutateAsync(input);
+      onCreated?.([skill]);
       onClose();
     } catch {
       setBusy(false);
@@ -163,7 +173,7 @@ export function SkillCreateDialog({
         />
       </div>
       <div className="flex justify-end gap-2">
-        <Button variant="outline" onClick={onClose} disabled={busy}>
+        <Button variant="ghost" onClick={onClose} disabled={busy}>
           {tCommon('cancel')}
         </Button>
         <Button onClick={submitInline} disabled={busy || markdown.trim() === ''}>
@@ -176,7 +186,7 @@ export function SkillCreateDialog({
   // The GitHub selection step replaces the rest of the form once skills are found.
   if (source === 'github' && candidates) {
     return (
-      <Modal title={t('importTitle')} scope={teamName} onClose={onClose} wide>
+      <Modal title={t('importTitle')} onClose={onClose} wide>
         <div className="space-y-4">
           <div className="flex items-center justify-between gap-4">
             <p className="text-sm text-muted-foreground">
@@ -238,9 +248,7 @@ export function SkillCreateDialog({
                         {c.description}
                       </div>
                     )}
-                    {c.subpath && (
-                      <div className="text-xs text-muted-foreground/70">{c.subpath}</div>
-                    )}
+                    {c.subpath && <div className="text-xs text-subtle-foreground">{c.subpath}</div>}
                   </div>
                 </label>
               ))
@@ -251,7 +259,7 @@ export function SkillCreateDialog({
               {tCommon('back')}
             </Button>
             <div className="flex gap-2">
-              <Button variant="outline" onClick={onClose} disabled={busy}>
+              <Button variant="ghost" onClick={onClose} disabled={busy}>
                 {tCommon('cancel')}
               </Button>
               <Button onClick={importSelected} disabled={busy || selected.size === 0}>
@@ -265,7 +273,7 @@ export function SkillCreateDialog({
   }
 
   return (
-    <Modal title={t('newSkill')} scope={teamName} onClose={onClose} wide>
+    <Modal title={t('newSkill')} onClose={onClose} wide>
       <Tabs value={source} onValueChange={(v) => setSource(v as Source)}>
         <TabsList variant="line">
           <TabsTrigger value="inline">{t('tabInline')}</TabsTrigger>
@@ -281,9 +289,7 @@ export function SkillCreateDialog({
               onChange={(e) => setMarkdown(e.target.value)}
               rows={10}
               className="font-mono text-xs"
-              placeholder={
-                '---\nname: My skill\ndescription: What it does and when to use it\n---\n\nInstructions…'
-              }
+              placeholder={t('inlinePlaceholder')}
             />
           </div>
           {nameAndCreate}
@@ -327,7 +333,7 @@ export function SkillCreateDialog({
           </div>
 
           <div className="flex justify-end gap-2">
-            <Button variant="outline" onClick={onClose} disabled={busy}>
+            <Button variant="ghost" onClick={onClose} disabled={busy}>
               {tCommon('cancel')}
             </Button>
             <Button onClick={runDiscover} disabled={busy || sourceUrl.trim() === ''}>

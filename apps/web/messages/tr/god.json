@@ -69,16 +69,9 @@
     "deleteHint": "İşler ve yorumlar yazar atanmamış olarak kalır.",
     "deleteTitle": "Hesabı sil",
     "deleteConfirm": "Hesabı sil",
-    "deleteConfirmWithProjects": "{count, plural, one {Hesabı ve projeyi sil} other {Hesabı ve projeleri sil}}",
     "deleteMessage": "<strong>{name}</strong> bu örnekleme erişimini kaybeder. Yazdığı işler ve yorumlar yazar atanmamış olarak kalır. Bu işlem geri alınamaz.",
-    "deleteWorkspaceNote": "Bu hesabın sahip olduğu bir çalışma alanı, içinde proje veya yapay zekâ ajanı yoksa hesapla birlikte silinir. Aksi takdirde hesabın tek başına sahip olduğu her şeyle birlikte size devredilir.",
-    "soleOwnerTitle": "{count, plural, one {Bir projenin tek sahibi} other {# projenin tek sahibi}}",
-    "soleOwnerHint": "{count, plural, one {Hesap silindiğinde projeyi kimse yönetemez.} other {Hesap silindiğinde projeleri kimse yönetemez.}}",
-    "deleteWithProjects": "{count, plural, one {Projeyi hesapla birlikte sil} other {Projeleri hesapla birlikte sil}}",
-    "deleteWithProjectsOn": "İçindeki her şey de silinir.",
-    "deleteWithProjectsOff": "Veya iptal edip önce ikinci bir sahip ekleyin.",
-    "deleted": "Hesap silindi",
-    "deletedWithProjects": "Hesap ve projeleri silindi"
+    "deleteWorkspaceNote": "Bu hesabın sahip olduğu bir çalışma alanı, içinde proje veya yapay zekâ ajanı yoksa hesapla birlikte silinir. Aksi takdirde hesabın tek başına sahip olduğu her şeyle birlikte size devredilir. Diğer çalışma alanlarında, tek başına sahip olduğu ekipler ve projeler o çalışma alanının sahibine devredilir.",
+    "deleted": "Hesap silindi"
   },
   "projects": {
     "empty": "Bu aramayla eşleşen proje bulunamadı.",
@@ -111,7 +104,7 @@
       "archivedIssues": "Arşivlenen işler",
       "initiatives": "Girişimler",
       "members": "Üyeler",
-      "dashboards": "Panolar",
+      "dashboards": "Gösterge panelleri",
       "views": "Görünümler",
       "agents": "Yapay zekâ ajanları",
       "skills": "Yetenekler",
@@ -176,10 +169,8 @@
     "default": "Varsayılan",
     "defaultUndeletable": "Varsayılan rol silinemez",
     "columns": {
-      "role": "Rol",
-      "permissions": "İzinler"
+      "role": "Rol"
     },
-    "edit": "Rolü düzenle",
     "delete": "Rolü sil",
     "deleteTitle": "\"{name}\" rolünü sil",
     "deleteDescription": "Bu işlem geri alınamaz."
@@ -193,6 +184,7 @@
     "workspaces": "Çalışma Alanları",
     "personalWorkspaces": "Kişisel çalışma alanları",
     "personalWorkspacesHint": "Herkese kendi adını taşıyan bir çalışma alanı verilir. Kapalıyken yeni hesaplara çalışma alanı verilmez ve kişiler yalnızca eklendikleri çalışma alanlarında çalışır. Mevcut çalışma alanları kalır.",
+    "personalWorkspacesLocked": "Yeni hesaplar kendi çalışma alanını almaz ve davet edildikleri ekiplerde çalışır. Mevcut çalışma alanları kalır. Her kişiye bir çalışma alanı It's a Plan Pro ile sunulur.",
     "invites": "Davetler",
     "inviteSearch": "Davet ederken kişi öner",
     "inviteSearchHint": "Ekip sahipleri ve yöneticileri, tüm çalışma alanlarındaki hesapları ad veya e-posta ile bulabilir. Eşleşmeler, davet penceresine yazarken görünür. Kapalıyken adresin tamamı yazılmalıdır.",
@@ -201,65 +193,117 @@
     "sharingEnabled": "Herkese açık bağlantılara izin ver",
     "sharingEnabledHint": "Kapalıyken mevcut bağlantılar yeniden açılana kadar çalışmaz ve kimse paylaşamaz. Açıkken her çalışma alanı, belgelerinin, işlerinin ve görünümlerinin bağlantıyla paylaşılıp paylaşılamayacağına kendisi karar verir.",
     "sharingSaved": "Herkese açık bağlantı ayarları kaydedildi",
+    "apiDocs": "API belgeleri",
+    "apiDocsAudience": "API belgelerini kimler okuyabilir",
+    "apiDocsAudienceHint": "Uygulamada ve API'nin /docs adresinde.",
+    "apiDocsAudiences": {
+      "nobody": "Hiç kimse",
+      "god": "Örneklem sahibi",
+      "everyone": "Herkes"
+    },
+    "apiDocsSaved": "API belgeleri ayarları kaydedildi",
+    "apiKeys": "API anahtarları",
+    "apiKeysSaved": "API anahtarı ayarları kaydedildi",
+    "keyRequestsPerMinute": "Dakikadaki istek",
+    "keyRequestsPerMinuteHint": "Bir anahtarın dakikada kaç istek gönderebileceği, MCP araç çağrıları dahil. Her API kopyası ayrı sayar. 0 sınırsız demektir.",
+    "keyRequestsPerMinuteHintCapped": "Bir anahtarın dakikada kaç istek gönderebileceği, MCP araç çağrıları dahil, en fazla {max}. Her API kopyası ayrı sayar. 0 olursa sınır {max} olur.",
+    "keyRequestsPerMinuteInvalid": "0 ile {max} arasında bir tam sayı girin.",
     "agents": "Ajanlar",
+    "countExternalAgents": "Harici ajanların maliyetini izle",
+    "countExternalAgentsHint": "Harici ajanların bildirdiği model çağrılarını yapay zekâ kullanımına ve yapay zekâ bütçelerine ekler.",
     "agentsSaved": "Ajan ayarları kaydedildi",
     "embedding": "Yerleştirme",
     "embedSites": "Güvenilir siteler",
     "embedSitesHint": "Herkese açık bağlantıyla paylaşılan belgeleri, işleri ve görünümleri yalnızca bu siteler yerleştirebilir. Liste boşsa hiçbir site yerleştiremez. Her siteyi https://example.com biçiminde, virgülle ayırarak girin.",
     "embedSitesInvalid": "Her siteyi yol olmadan https://example.com biçiminde girin.",
     "embedSaved": "Güvenilir siteler kaydedildi. Bir dakika içinde geçerli olur.",
-    "traceRetention": "Çalıştırma izlerini saklama süresi",
-    "traceRetentionHint": "Çalıştırma izi, bir ajan çalıştırmasının model ve araç çağrılarını tutar. Bu süreden sonra silinir ve kullanım panoları o çalıştırmayı artık saymaz.",
+    "traceRetention": "Oturum izlerini saklama süresi",
+    "traceRetentionHint": "Oturum izi, bir ajan oturumunun model ve araç çağrılarını tutar. Bu süreden sonra silinir ve kullanım gösterge panelleri o oturumu artık saymaz.",
     "traceDays": "{days, plural, one {# gün} other {# gün}}",
     "traceForever": "Süresiz",
     "maxRunTime": "Çalışma süresi sınırı",
-    "maxRunTimeHint": "Daha uzun süren bir çalıştırma durdurulur ve başarısız olarak kaydedilir. Bir ajanın kendi sınırı yalnızca daha kısa olabilir. Sohbetlerde sınır yoktur.",
+    "maxRunTimeHint": "Daha uzun süren bir oturum durdurulur ve başarısız olarak kaydedilir. Bir ajanın kendi sınırı yalnızca daha kısa olabilir. Sohbetlerde sınır yoktur.",
+    "modelWait": "Oturum başına model bekleme süresi (saniye)",
+    "modelWaitHint": "Yalnızca ilk tokenı bekleme seçeneği açık olan OpenAI uyumlu kimlik bilgileri için geçerlidir. Oturumdaki tüm çağrılar ağ gecikmeleri, kuyruk ve istemin işlenmesi için bu ek süreyi paylaşır. Değer 0 olduğunda bekleme süresi oturum süresine dahildir.",
     "runMinutes": "{minutes, plural, one {# dakika} other {# dakika}}",
     "runSeconds": "{seconds} sn",
-    "concurrentRuns": "Aynı anda çalıştırma",
-    "concurrentRunsHint": "Bu örneklemde aynı anda kaç ajan çalıştırmasının yürüyeceği. Diğerleri sırada bekler. Sohbetler ve harici ajanlar sayılmaz. 0 sınırsız demektir.",
-    "concurrentRunsInvalid": "0 ile {max} arasında bir tam sayı girin."
+    "concurrentRuns": "Aynı anda çalışan oturumlar",
+    "concurrentRunsHint": "Bu örneklemde aynı anda kaç ajan oturumunun yürüyeceği. Diğerleri sırada bekler. Sohbetler ve harici ajanlar sayılmaz. 0 sınırsız demektir.",
+    "concurrentRunsInvalid": "0 ile {max} arasında bir tam sayı girin.",
+    "answerLimit": "Yanıt uzunluğu sınırı",
+    "answerLimitHint": "Bir ajanın yanıtından kaç karakterin kaydedileceği. Gerisi kesilir. Sohbetler yanıtın tamamını gösterir, ancak harici ajanlar geçmiş olarak yalnızca kaydedilen kısmı alır. 0 sınırsız demektir.",
+    "answerLimitInvalid": "0 ile {max, number} arasında bir tam sayı girin.",
+    "answerLimitNone": "Sınır yok. Uzun yanıtlar tamamen kaydedilir ve oturum listelerinin yüklenmesini yavaşlatabilir."
   },
   "authentication": {
     "saved": "Kimlik doğrulama ayarları kaydedildi",
     "registration": "Kayıt",
-    "registrationHint": "Bu örneklemde kimlerin hesap oluşturabileceği.",
-    "registrationPasswordlessNote": "Kayıt ve şifre kurtarma işlemleri giriş sağlayıcısı tarafından yürütülür.",
+    "registrationHint": "Kimlerin hesap oluşturabileceği ve davetlerin ne kadar geçerli kalacağı.",
+    "registrationPasswordlessNote": "Kayıt ve şifre sıfırlama giriş sağlayıcısında yapılır.",
     "inviteTtlDays": "Davet geçerlilik süresi (gün)",
-    "inviteTtlDaysHint": "Bu süre sonunda davet bağlantısı çalışmayı durdurur ve yalnızca davetle kayıt modunda adrese kayıt olma yetkisi vermez. 0 değeri yanıtlanana kadar geçerli tutar.",
+    "inviteTtlDaysHint": "Bir davet, oluşturulduktan bu kadar gün sonra çalışmaz. Yeni değer mevcut davetlere de uygulanır. 0, davetlerin hiç sona ermeyeceği anlamına gelir.",
     "inviteTtlDaysInvalid": "0 ile {max} arasında bir tam gün sayısı girin.",
     "allowedEmailDomains": "İzin verilen e-posta alan adları",
-    "allowedEmailDomainsHint": "Yalnızca bu alan adlarındaki adresler hesap oluşturabilir. Virgülle ayırın veya herkese izin vermek için boş bırakın. Mevcut hesapların erişimi korunur.",
-    "allowedEmailDomainsInvalid": "Her alan adı ornek.com biçiminde olmalı ve en fazla 100 alan adı girilmelidir.",
+    "allowedEmailDomainsHint": "Yalnızca bu alan adlarındaki adresler hesap oluşturabilir, davetle de olsa. Mevcut hesaplar erişimini korur. Alan adlarını virgülle ayırın. Her alt alan adı ayrı yazılmalıdır. Her adrese izin vermek için boş bırakın.",
+    "allowedEmailDomainsInvalid": "example.com gibi alan adları girin, en fazla 100.",
     "modes": {
       "open": {
         "label": "Açık",
-        "description": "Kayıt sayfasına ulaşan herkes hesap oluşturabilir.",
+        "description": "Herkes kayıt sayfasında hesap oluşturabilir.",
         "descriptionPasswordless": "Sağlayıcı ile ilk kez giriş yapan herkes bir hesap alır."
       },
       "invite": {
         "label": "Yalnızca davetle",
-        "description": "Yalnızca bir davet bağlantısı üzerinden hesap oluşturulabilir.",
-        "descriptionPasswordless": "Sağlayıcı ile giriş, yalnızca o adres için bekleyen bir davet varsa hesap oluşturur."
+        "description": "Yalnızca bekleyen bir daveti olan adresler hesap oluşturabilir.",
+        "descriptionPasswordless": "Sağlayıcı ile giriş, yalnızca bekleyen daveti olan bir adres için hesap oluşturur."
       },
       "closed": {
         "label": "Kapalı",
-        "description": "Yeni hesap oluşturulamaz. Mevcut hesaplar giriş yapmaya devam eder.",
-        "descriptionPasswordless": "Sağlayıcıdan gelenler dahil yeni hesap oluşturulamaz. Mevcut hesaplar giriş yapmaya devam eder."
+        "description": "Kimse hesap oluşturamaz. Mevcut hesaplar giriş yapmaya devam eder.",
+        "descriptionPasswordless": "Sağlayıcı ile giriş hesap oluşturmaz. Mevcut hesaplar giriş yapmaya devam eder."
       }
     },
     "signIn": "Giriş seçenekleri",
-    "signInHint": "Kullanıcıların nasıl giriş yapacağı. E-posta gönderen seçenekler bir sağlayıcı yapılandırılana kadar devre dışı kalır.",
-    "needsProvider": "Önce Entegrasyonlar altından E-posta sağlayıcısını ayarlayın.",
+    "needsProvider": "Önce Entegrasyonlar → E-posta Sağlayıcısı bölümünde bir e-posta sağlayıcısı kurun.",
     "requireVerification": "E-posta doğrulamasını zorunlu kıl",
-    "requireVerificationHint": "Yeni bir hesap giriş yapabilmek için önce adresini doğrulamalıdır.",
+    "requireVerificationHint": "Şifreyle giriş yapmadan önce e-posta adresi doğrulanmalıdır. Bu, mevcut hesaplar için de geçerlidir: giriş formu doğrulama bağlantısını yeniden göndermeyi önerir.",
     "magicLink": "Giriş bağlantıları (Magic Link)",
-    "magicLinkHint": "Şifrenin yanında e-posta ile gönderilen bağlantıyla giriş seçeneği sunun.",
+    "magicLinkHint": "E-postaya gönderilen bir bağlantıyla giriş yapılabilir. Yalnızca E-posta ve şifre açıkken çalışır.",
     "trustProviderEmails": "Giriş sağlayıcılarından gelen adreslere güven",
-    "trustProviderEmailsHint": "Google ve OpenID Connect, burada doğrulanmış olsun veya olmasın, adrese sahip olan mevcut hesaba giriş yaptırır. Bunu yalnızca sağlayıcıdaki kayıtları kontrol ettiğiniz durumlarda açın.",
+    "trustProviderEmailsHint": "Google ve OpenID Connect, kişiyi aynı e-posta adresine sahip hesaba sokar, adresi kimse doğrulamamış olsa bile. Bunu yalnızca sağlayıcıda kimin kaydolduğunu siz denetliyorsanız açın, yoksa biri bir hesabı ele geçirebilir.",
     "emailPassword": "E-posta ve şifre",
-    "emailPasswordHint": "Giriş ve kayıt formunu sunun. Yalnızca giriş sağlayıcısı üzerinden izin vermek için kapatın.",
-    "needsSso": "Önce Entegrasyonlar altından bir giriş sağlayıcısı ayarlayın."
+    "emailPasswordHint": "Kişiler e-posta ve şifreyle kaydolur ve giriş yapar. Kapalıyken yalnızca bir giriş sağlayıcısı veya geçiş anahtarıyla giriş yapabilirler.",
+    "needsSso": "Önce Entegrasyonlar → Kimlik Doğrulama Sağlayıcısı bölümünde bir giriş sağlayıcısı kurun.",
+    "signInLimits": "İstek sınırları",
+    "signInLimitsHint": "Bir IP adresinin her API kopyasına gönderebileceği istek sayısı. Sınırlar şifre tahminini ve e-posta selini durdurur. Ters proxy arkasında proxy X-Forwarded-For başlığını ayarlamalıdır, yoksa tüm istemciler her sınırı paylaşır.",
+    "signInRateLimit": "Giriş ve kayıt denemeleri",
+    "signInRateLimitHint": "10 saniyede, şifre ve e-posta değişiklikleri dahil.",
+    "emailRateLimit": "Hesap e-postaları",
+    "emailRateLimitHint": "Dakikada, şifre sıfırlama ve e-posta doğrulama iletileri için.",
+    "magicLinkRateLimit": "Giriş bağlantısı istekleri",
+    "magicLinkRateLimitHint": "Dakikada, giriş bağlantısı isteme ve açma için.",
+    "signInLimitInvalid": "1 ile {max} arasında bir tam sayı girin.",
+    "autoJoin": {
+      "title": "Yeni hesaplar",
+      "hint": "Davetsiz oluşturulan hesap. Kayıtta ya da onay zorunluysa e-postası onaylanınca katılır.",
+      "mode": "Davet olmadan",
+      "modeHint": "Hesap bir çalışma alanı sahibinden kendisini eklemesini ister ya da kendiliğinden bir takıma katılır.",
+      "request": "Katılma isteği gönderir",
+      "auto": "Takıma katılır",
+      "noTeams": "Önce bir takım oluşturun.",
+      "team": "Takım",
+      "teamHint": "Hesabın katıldığı takım.",
+      "rank": "Takımdaki rütbe",
+      "rankHint": "Yönetici takımda proje oluşturur.",
+      "member": "Üye",
+      "manager": "Yönetici",
+      "project": "Proje",
+      "projectHint": "Hesabın da katıldığı takım projesi.",
+      "noProject": "Proje yok",
+      "role": "Projedeki rol",
+      "roleHint": "Hesabın projede yapabilecekleri.",
+      "defaultRole": "Varsayılan rol"
+    }
   },
   "hotkeys": {
     "saved": "Klavye kısayolları kaydedildi"
@@ -269,7 +313,7 @@
     "fileSize": "Dosya boyutu",
     "fileSizeHint": "Bir yüklemenin taşıyabileceği tek dosya boyutu üst sınırı. Daha büyük dosyalar depolanmadan önce reddedilir.",
     "attachmentMb": "Ek boyutu (MB)",
-    "attachmentHint": "İş ekleri, açıklamaya yapıştırılan dosyalar ve ajanların eklediği dosyalar için geçerlidir.",
+    "attachmentHint": "İş ekleri, açıklamaya yapıştırılan dosyalar ve ajanların eklediği ya da açtığı dosyalar için geçerlidir. Bir .xlsx veya .docx dosyası açıldığında da bu boyutu aşamaz.",
     "avatarMb": "Profil resmi boyutu (MB)",
     "avatarHint": "Kişilerin hesapları için yüklediği profil resmi.",
     "mimeTypes": "Kabul edilen ek türleri",
@@ -280,14 +324,121 @@
     "quotaMb": "Proje başına depolama (MB)",
     "quotaNote": "Bir proje kotasına ulaştığında, ekler silinene kadar yeni yüklemeler reddedilir."
   },
+  "jobs": {
+    "saved": "Arka plan görevi ayarları kaydedildi",
+    "range": "{min, number} ile {max, number} arasında bir tam sayı girin.",
+    "withRange": "{hint} {min, number} ile {max, number} arası.",
+    "webhookLeaseNote": "Lease süresini zaman aşımından uzun ayarlayın. Lease süreleri saniye, zaman aşımları milisaniye cinsindendir.",
+    "webhookTimeoutNote": "Zaman aşımını lease süresinden kısa ayarlayın. Lease süreleri saniye, zaman aşımları milisaniye cinsindendir.",
+    "agentLeaseNote": "Lease süresini Endpoint URL'si olan ajanlar bölümündeki zaman aşımından uzun ayarlayın. Lease süreleri saniye, zaman aşımları milisaniye cinsindendir.",
+    "invocationTimeoutNote": "Zaman aşımını Ajan oturumları ve Ajan sohbeti bölümlerindeki lease sürelerinden kısa ayarlayın. Lease süreleri saniye, zaman aşımları milisaniye cinsindendir.",
+    "webhooks": {
+      "title": "Webhook'lar",
+      "description": "Teslimlerin nasıl gönderilip yeniden denendiği, sürekli başarısız olan bir webhook'un ne zaman kapatıldığı ve günlüğün ne kadar saklandığı.",
+      "pollIntervalMs": "Kontrol aralığı (ms)",
+      "pollIntervalMsHint": "Kuyruktaki teslimlerin ve bildirimlerin ne sıklıkla gönderildiği.",
+      "batchSize": "Grup boyutu",
+      "batchSizeHint": "Her kontrolde kaç teslimin gönderildiği.",
+      "timeoutMs": "Zaman aşımı (ms)",
+      "timeoutMsHint": "Deneme başarısız sayılmadan önce alıcı sunucunun yanıt vermek için ne kadar süresi olduğu.",
+      "maxAttempts": "En fazla deneme",
+      "maxAttemptsHint": "Bir teslimin başarısız olarak kaydedilmeden önce kaç kez gönderildiği.",
+      "disableThreshold": "Art arda hata",
+      "disableThresholdHint": "Yeniden denemeler dahil bu kadar deneme art arda başarısız olursa webhook kapatılır.",
+      "leaseSeconds": "Lease süresi (sn)",
+      "leaseSecondsHint": "Yarıda kalan bir teslim bu sürenin ardından yeniden gönderilir.",
+      "retentionDays": "Teslim günlüğünü saklama süresi (gün)",
+      "retentionDaysHint": "Başarılı teslimler bu sürenin ardından günlükten silinir. Başarısız olanlar kalır.",
+      "cleanupIntervalMinutes": "Temizlik aralığı (dk)",
+      "cleanupIntervalMinutesHint": "Eski kayıtların teslim günlüğünden ne sıklıkla silindiği."
+    },
+    "notifications": {
+      "title": "Bildirimler",
+      "description": "E-posta ve Telegram bildirimleri. Webhook'lar bölümündeki Kontrol aralığı ile gönderilir.",
+      "batchSize": "Grup boyutu",
+      "batchSizeHint": "Her kontrolde kaç bildirimin gönderildiği.",
+      "maxAttempts": "En fazla deneme",
+      "maxAttemptsHint": "Bir bildirimin başarısız olarak kaydedilmeden önce kaç kez gönderildiği.",
+      "leaseSeconds": "Lease süresi (sn)",
+      "leaseSecondsHint": "Yarıda kalan bir bildirim bu sürenin ardından yeniden gönderilir."
+    },
+    "imports": {
+      "title": "İçe aktarmalar",
+      "description": "Diğer takip araçlarından içe aktarmalar.",
+      "pollIntervalMs": "Kontrol aralığı (ms)",
+      "pollIntervalMsHint": "Kuyruktaki içe aktarmaların ne sıklıkla başlatıldığı."
+    },
+    "agentRuns": {
+      "title": "Ajan oturumları",
+      "description": "Kuyruktaki ve zamanlanmış ajan oturumlarının nasıl başladığı ve yeniden denendiği.",
+      "pollIntervalMs": "Kontrol aralığı (ms)",
+      "pollIntervalMsHint": "Oturumların kuyruktan ne sıklıkla alındığı ve zamanı gelen zamanlamaların kuyruğa eklendiği.",
+      "maxAttempts": "En fazla deneme",
+      "maxAttemptsHint": "Bir oturumun başarısız olarak kaydedilmeden önce kaç kez başlatıldığı.",
+      "leaseSeconds": "Lease süresi (sn)",
+      "leaseSecondsHint": "Yarıda kalan bir oturum bu sürenin ardından yeniden başlar. Dahili ajanlar için bu süre hiçbir zaman Genel bölümündeki Çalışma süresi sınırından kısa olmaz."
+    },
+    "agentChat": {
+      "title": "Ajan sohbeti",
+      "description": "Harici ajanlarla bir runner veya endpoint URL'si üzerinden yapılan sohbetler.",
+      "leaseSeconds": "Lease süresi (sn)",
+      "leaseSecondsHint": "Yarıda kalan bir yanıt bu sürenin ardından yeniden başlar.",
+      "maxAttempts": "En fazla deneme",
+      "maxAttemptsHint": "Yanıt başarısız olarak kaydedilmeden önce ajanın bir mesajı kaç kez aldığı.",
+      "claimWaitMs": "Runner bekleme süresi (ms)",
+      "claimWaitMsHint": "Bir runner isteğinin yeni bir sohbet mesajı için ne kadar beklediği.",
+      "claimPollMs": "Runner kontrol aralığı (ms)",
+      "claimPollMsHint": "Yeni bir sohbet mesajı bekleyen runner'a en geç bu sürede ulaşır.",
+      "streamPollMs": "Yanıt kontrol aralığı (ms)",
+      "streamPollMsHint": "Açık bir sohbetin yanıtın yeni bölümlerini ne sıklıkla gösterdiği.",
+      "historyMessages": "Sohbet geçmişi (mesaj)",
+      "historyMessagesHint": "Ajanın her yeni mesajla birlikte sohbetin önceki kaç mesajını aldığı."
+    },
+    "agentInvocations": {
+      "title": "Endpoint URL'si olan ajanlar",
+      "description": "Bir ajanın endpoint URL'sine gönderilen görevler ve sohbet mesajları.",
+      "pollIntervalMs": "Kontrol aralığı (ms)",
+      "pollIntervalMsHint": "Kuyruktaki görevlerin ve sohbet mesajlarının bu ajanlara ne sıklıkla gönderildiği.",
+      "timeoutMs": "Zaman aşımı (ms)",
+      "timeoutMsHint": "Endpoint'in yanıt vermek için ne kadar süresi olduğu. Geç kalırsa görev veya mesaj, lease süresi bittiğinde yeniden gönderilir."
+    },
+    "sweeps": {
+      "title": "Arşivleme ve temizlik",
+      "description": "Uzun süre işlem görmeyen kapalı işlerin ne sıklıkla arşivlendiği, eski oturum izlerinin ve süresi dolan herkese açık bağlantıların ne sıklıkla silindiği.",
+      "autoArchiveMinutes": "Arşivleme aralığı (dk)",
+      "autoArchiveMinutesHint": "Arşivleme açık olan projelerde uzun süre işlem görmeyen kapalı işlerin ne sıklıkla arşivlendiği.",
+      "tracePruneMinutes": "İz temizleme aralığı (dk)",
+      "tracePruneMinutesHint": "Genel bölümündeki Oturum izlerini saklama süresinden eski oturum izlerinin ne sıklıkla silindiği.",
+      "shareExpiryMinutes": "Bağlantı temizleme aralığı (dk)",
+      "shareExpiryMinutesHint": "Süresi dolan herkese açık bağlantıların ne sıklıkla silindiği. Bir bağlantı, bu değer ne olursa olsun süresi dolduğunda açılmaz."
+    },
+    "bot": {
+      "title": "Telegram botu",
+      "description": "Botun ayarlarındaki bir değişikliği ne kadar hızlı aldığı.",
+      "configPollIntervalMs": "Ayar kontrol aralığı (ms)",
+      "configPollIntervalMsHint": "Telegram bölümündeki bir değişiklik bota en geç bu sürede ulaşır."
+    }
+  },
   "telegram": {
     "saved": "Telegram ayarları kaydedildi",
     "bot": "Bot",
-    "botConfigured": "Kullanıcılar profillerinden bu botla sohbet açarak Telegram hesaplarını bağlarlar.",
+    "botConfigured": "Kullanıcılar bildirim ayarlarından bu botla sohbet açarak Telegram hesaplarını bağlarlar.",
     "botMissing": "Telegram'da @BotFather ile bir bot oluşturun ve jetonunu (token) buraya yapıştırın.",
     "botToken": "Bot jetonu (token)",
     "botTokenHint": "Kaydettiğinizde jeton Telegram ile doğrulanır, böylece hatalı bir jeton sessizce başarısız olmak yerine burada reddedilir.",
     "resolvedHint": "Jetondan çözümlendi. Kullanıcıların bağlanırken göreceği bot budur."
+  },
+  "slack": {
+    "saved": "Slack ayarları kaydedildi",
+    "app": "Slack uygulaması",
+    "appConfigured": "Açıkken üyeler, Slack hesaplarını bildirim ayarlarından bağlayabilir.",
+    "appMissing": "Uygulamayı açmak için bot jetonunu, Client ID'yi ve istemci parolasını ekleyin."
+  },
+  "discord": {
+    "saved": "Discord ayarları kaydedildi",
+    "app": "Discord uygulaması",
+    "appConfigured": "Açıkken üyeler, Discord hesaplarını bildirim ayarlarından bağlayabilir.",
+    "appMissing": "Uygulamayı açmak için bot jetonunu ve istemci parolasını ekleyin."
   },
   "email": {
     "saved": "E-posta sağlayıcısı kaydedildi",
@@ -309,8 +460,8 @@
     "timeout": "Zaman aşımı (sn)",
     "optional": "İsteğe bağlı",
     "apiKey": "API anahtarı",
-    "teamNotifications": "Takım bildirimleri",
-    "teamNotificationsHint": "Takımların kendilerine ait bir sağlayıcı yapılandırmak yerine bu sağlayıcı üzerinden bildirim göndermesine izin verin. Her takım bunu kullanıp kullanmamayı seçebilir.",
+    "workspaceNotifications": "Çalışma alanı bildirimleri",
+    "workspaceNotificationsHint": "Çalışma alanlarının bildirimlerini bu sağlayıcı üzerinden göndermesine izin verin. Her çalışma alanı yine de kendi sağlayıcısını kullanabilir.",
     "test": "Test e-postası gönder",
     "testing": "Gönderiliyor…",
     "testHint": "Mevcut ayarları kaydetmeden gerçek bir test e-postası gönderin.",
@@ -393,11 +544,20 @@
       "inviteTeam": {
         "name": "Ekip daveti"
       },
+      "joinRequested": {
+        "name": "Katılma isteği"
+      },
+      "joinAccepted": {
+        "name": "Katılma isteği kabul edildi"
+      },
       "assigned": {
         "name": "İş atandı"
       },
       "mentioned": {
         "name": "İşte bahsedildi"
+      },
+      "commentMentioned": {
+        "name": "Yorumda bahsedildi"
       },
       "commented": {
         "name": "Yeni yorum"
@@ -405,11 +565,32 @@
       "stateChanged": {
         "name": "Durum değişti"
       },
+      "reacted": {
+        "name": "Yoruma tepki"
+      },
       "documentMentioned": {
-        "name": "Belgede bahsedildi"
+        "name": "Sayfada bahsedildi"
       },
       "documentCommentMentioned": {
-        "name": "Belge yorumunda bahsedildi"
+        "name": "Sayfa yorumunda bahsedildi"
+      },
+      "approvalReceived": {
+        "name": "Ajan onay bekliyor"
+      },
+      "approvalAssigned": {
+        "name": "Ajan talebi size devredildi"
+      },
+      "approvalApproved": {
+        "name": "Ajan talebi onaylandı"
+      },
+      "approvalRejected": {
+        "name": "Ajan talebi reddedildi"
+      },
+      "approvalCanceled": {
+        "name": "Ajan talebi artık gerekmiyor"
+      },
+      "approvalPassedOn": {
+        "name": "Ajan talebi başkasına devredildi"
       },
       "test": {
         "name": "Test e-postası",
@@ -428,15 +609,22 @@
     },
     "variableText": {
       "actor": "İşlemi yapan",
+      "agent": "Ajanın adı",
+      "person": "Şimdi karar veren kişi",
       "ref": "İş numarası",
-      "title": "İş başlığı",
+      "title": "İşin veya talebin başlığı",
       "from": "Önceki durum",
       "to": "Yeni durum",
+      "comment": "Yorum metni",
+      "due": "Bitiş tarihi, örneğin \"Bitiş tarihi: 30 Ara\"",
       "document": "Belge başlığı",
       "inviter": "Daveti gönderen",
       "project": "Proje adı",
       "team": "Ekip adı",
-      "role": "Katılım sonrası rol"
+      "requester": "Katılmak isteyenin e-postası",
+      "workspace": "Çalışma alanı adı",
+      "role": "Katılım sonrası rol",
+      "site_name": "Örneklem adı"
     }
   },
   "authProvider": {
@@ -460,5 +648,30 @@
     "scopes": "Yetki Kapsamları (Scopes)",
     "scopesHint": "Boşlukla ayrılır. openid zorunludur; profile ve email ad ve adresi doldurur.",
     "oidcRedirectUriHint": "Bunu kimlik sağlayıcınızdaki istemciye yönlendirme URI'si olarak kaydedin. Birebir eşleşmezse sağlayıcı girişi reddeder."
+  },
+  "problems": {
+    "intro": "Her düzeltme bir ortam değişkenini belirtir. Helm'de, values dosyanızda secrets altındaki ilgili değeri ayarlayın.",
+    "noneTitle": "Sorun bulunamadı",
+    "noneDescription": "Bu sayfanın denetlediği gizli değerlerin hiçbiri örneklerde yayımlanan bir değer taşımıyor.",
+    "howToFix": "Nasıl düzeltilir",
+    "severity": {
+      "critical": "Kritik",
+      "warning": "Uyarı"
+    },
+    "exampleAuthSecret": {
+      "title": "Kimlik doğrulama gizli değeri yayımlanan örnekle aynı",
+      "risk": "<code>BETTER_AUTH_SECRET</code>, herkesin okuyabildiği örnek dosyalardaki bir değeri taşıyor. api'ye ulaşabilen herkes bununla, örneklem sahibininki dahil, herhangi bir hesap için oturum imzalayabilir.",
+      "fix": "<code>BETTER_AUTH_SECRET</code> değişkenini <code>openssl rand -base64 32</code> ile üretilen yeni bir değere ayarlayın, api'yi yeniden başlatın, ardından veritabanında <code>DELETE FROM jwks;</code> çalıştırın: gizli değer MCP belirteçlerini imzalayan anahtarı da şifreler. Herkesin oturumu kapanır, gönderilmiş e-posta bağlantıları çalışmaz olur ve MCP istemcileri yeniden bağlanır. Yeni bir gizli değer API anahtarlarını ve MCP bağlantılarını iptal etmez: örneklem örnek gizli değerle erişilebilir durumdaysa, <code>apikey</code> ve <code>oauth_refresh_token</code> tablolarında kimsenin oluşturmadığı kayıtları arayın."
+    },
+    "exampleDatabasePassword": {
+      "title": "Veritabanı parolası yayımlanan örnekle aynı",
+      "risk": "<code>DATABASE_URL</code> içindeki parola örnek dosyalardaki bir değer. Compose dosyaları ve chart Postgres'i genel ağın dışında tutar, ama bu ağın içinden ona ulaşan herkes tüm kayıtları okuyup değiştirebilir.",
+      "fix": "<code>openssl rand -hex 32</code> ile bir parola üretin ve önce Postgres'te ayarlayın: <code>ALTER USER itsaplan PASSWORD 'new-password';</code>, kendi <code>POSTGRES_USER</code> değerinizle (compose yığınında psql'i <code>docker compose exec postgres psql -U itsaplan</code> ile açın). Sonra aynı değeri <code>POSTGRES_PASSWORD</code> değişkenine, kendiniz ayarlıyorsanız <code>DATABASE_URL</code> değişkenine de yazın ve yığını yeniden başlatın. Postgres oluşturulduğu parolayı korur; yalnızca değişkeni değiştirmek api'nin bağlanmasını engeller."
+    },
+    "exampleStorageSecret": {
+      "title": "Nesne deposunun gizli anahtarı yayımlanan örnekle aynı",
+      "risk": "<code>S3_SECRET_ACCESS_KEY</code> örnek dosyalardaki bir değeri taşıyor. Compose dosyaları ve chart RustFS'i genel ağın dışında tutar, ama bu ağın içinden ona ulaşan herkes tüm ekleri okuyabilir, değiştirebilir ve silebilir.",
+      "fix": "<code>S3_SECRET_ACCESS_KEY</code> değişkenini <code>openssl rand -base64 32</code> ile üretilen yeni bir değere ayarlayın ve yığını yeniden başlatın. Birlikte gelen RustFS'te aynı değişken onun root parolasıdır, bu yüzden ikisi birlikte değişir. Harici bir depoda önce o depoda yeni bir anahtar oluşturun."
+    }
   }
 }

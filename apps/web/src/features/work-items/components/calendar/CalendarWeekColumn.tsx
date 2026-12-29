@@ -3,7 +3,7 @@ import { useFormatter, useTranslations } from 'next-intl';
 import type { ProjectDetail } from '@/lib/api/endpoints/projects';
 import type { Issue } from '@/lib/api/endpoints/issues';
 import { cn } from '@/lib/utils';
-import { toDateStr } from '@/utils/dates';
+import { calendarSystem, toDateStr } from '@/utils/dates';
 import type { WeekStart } from '@/utils/viewSettings';
 import { weekNumber } from '../../utils/calendar';
 import { useDayRangeFormat } from '../../hooks/useDayRangeFormat';
@@ -36,20 +36,20 @@ export function CalendarWeekColumn({
   const format = useFormatter();
   const dayRange = useDayRangeFormat();
   const dayLabel = (day: Date) =>
-    format.dateTime(day, { weekday: 'short', day: 'numeric', calendar: 'gregory' });
+    format.dateTime(day, { weekday: 'short', day: 'numeric', calendar: calendarSystem() });
   const issuesOf = (day: Date) => byDay.get(toDateStr(day)) ?? [];
   const todayInWeek = days.find((day) => isSameDay(day, today));
   return (
     <div
       className={cn(
-        'flex min-h-0 min-w-0 flex-col border-s first:border-s-0',
+        'flex min-h-0 min-w-0 flex-col border-s border-divider first:border-s-0',
         !splitByDay && 'group/add',
       )}
     >
-      <div className="flex flex-col items-start gap-1 border-b px-3 py-2">
+      <div className="flex flex-col items-start gap-1 border-b border-divider px-3 py-2">
         <span
           className={cn(
-            '-ms-1.5 rounded px-1.5 text-xs text-muted-foreground',
+            '-ms-1.5 rounded px-1.5 text-xs text-subtle-foreground',
             todayInWeek && 'bg-primary font-medium text-primary-foreground',
           )}
         >

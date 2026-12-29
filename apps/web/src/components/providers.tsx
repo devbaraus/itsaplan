@@ -1,18 +1,22 @@
 'use client';
 
 import { MutationCache, QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useLocale, useTranslations } from 'next-intl';
 import { Direction } from 'radix-ui';
 import { toast } from 'sonner';
 import { ApiError } from '@/lib/api/core/client';
+import { checklistGateOf } from '@/lib/api/endpoints/checklists';
+import { openChecklistGate } from '@/hooks/useChecklistGate';
 import { localeDirection, type Locale } from '@/i18n/locales';
 import { HotkeysProvider } from '@/context/useHotkeys';
 import { OnboardingTourProvider } from '@/context/onboardingTour';
 import { SyncProvider } from '@/context/syncContext';
 import { RelativeTimeProvider } from '@/context/relativeTimeContext';
+import { MediaVersionsProvider } from '@/context/mediaVersions';
 import { Toaster } from '@/components/ui/sonner';
 import PreferencesSync from '@/components/preferences-sync';
+import BrandHead from '@/components/brand/BrandHead';
 import SessionScope from '@/components/session-scope';
 import SigningOutGate from '@/components/signing-out-gate';
 
@@ -25,6 +29,11 @@ function errorMessage(error: unknown, fallback: string): string {
 }
 
 export function Providers({ children }: { children: ReactNode }) {
+  // Receiving a share uses the same worker as push, even without notification permission.
+  useEffect(() => {
+    void navigator.serviceWorker?.register('/sw.js').catch(() => {});
+  }, []);
+
   const t = useTranslations('common');
   // Radix reads the direction from this context, not from the CSS: without it a
   // menu keeps left-to-right arrow-key navigation and alignment even once the
@@ -45,6 +54,11 @@ export function Providers({ children }: { children: ReactNode }) {
         mutationCache: new MutationCache({
           onError: (error, _vars, _ctx, mutation) => {
             if (mutation.meta?.suppressErrorToast) return;
+            // A move refused for open checklist items opens a dialog that lists them and
+            // lets the person tick them and retry. Without a project page to show it in,
+            // the message is toasted.
+            const gate = checklistGateOf(error);
+            if (gate && openChecklistGate(gate)) return;
             toast.error(errorMessage(error, fallback.current));
           },
         }),
@@ -64,13 +78,16 @@ export function Providers({ children }: { children: ReactNode }) {
   return (
     <QueryClientProvider client={queryClient}>
       <Direction.Provider dir={dir}>
+        <BrandHead />
         <SessionScope />
         <PreferencesSync />
         <SyncProvider>
           <RelativeTimeProvider>
             <HotkeysProvider>
               <OnboardingTourProvider>
-                <SigningOutGate>{children}</SigningOutGate>
+                <MediaVersionsProvider>
+                  <SigningOutGate>{children}</SigningOutGate>
+                </MediaVersionsProvider>
               </OnboardingTourProvider>
             </HotkeysProvider>
           </RelativeTimeProvider>

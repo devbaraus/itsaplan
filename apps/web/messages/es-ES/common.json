@@ -6,15 +6,19 @@
   "member": "Miembro",
   "owner": "Propietario",
   "delete": "Eliminar",
+  "open": "Abrir",
   "more": "Más",
   "back": "Atrás",
   "save": "Guardar",
   "saving": "Guardando…",
   "close": "Cerrar",
+  "previous": "Anterior",
+  "next": "Siguiente",
   "name": "Nombre",
   "edit": "Editar",
   "language": "Idioma",
-  "toggleTheme": "Cambiar tema",
+  "interface": "Interfaz",
+  "allPreferences": "Todas las preferencias",
   "priority": {
     "label": "Prioridad",
     "tooltip": "Prioridad {priority}",
@@ -25,23 +29,32 @@
     "medium": "Media",
     "low": "Baja"
   },
+  "delegate": {
+    "tooltip": "Delegado: {name}",
+    "working": "{name} está trabajando en ello"
+  },
   "add": "Añadir",
   "showMore": "Mostrar más",
   "archived": "Archivada",
   "clear": "Limpiar",
+  "clearAll": "Limpiar todo",
   "noLabels": "Sin etiquetas.",
   "enabled": "Activado",
   "fullscreen": "Pantalla completa",
   "exitFullscreen": "Salir de pantalla completa",
   "resizePropertiesPanel": "Redimensionar el panel de propiedades",
+  "resizeSidePanel": "Cambiar el ancho del panel lateral",
+  "resizeIssuePanel": "Redimensionar el panel del ticket",
   "resizeTitleColumn": "Redimensionar la columna de títulos",
+  "today": "Hoy",
   "openGeneralSettings": "Abrir los ajustes generales",
   "noSectionAccess": "No tienes acceso a esta sección.",
   "brandSubtitle": "Planifica tickets en un tablero. Inicia sesión para abrir tus proyectos.",
   "hotkeys": {
     "pressKeys": "Pulsa las teclas",
-    "fixed": "Fijo",
-    "resetShortcut": "Restablecer este atajo",
+    "fixed": "No se puede cambiar",
+    "changeShortcut": "Cambiar atajo: {command}",
+    "resetShortcut": "Restablecer atajo: {command}",
     "groups": {
       "general": "General",
       "workItems": "Elementos de trabajo"
@@ -58,10 +71,16 @@
         "toggle": "Mostrar u ocultar la barra lateral"
       },
       "chat": {
-        "toggle": "Mostrar u ocultar el chat de IA"
+        "toggle": "Mostrar u ocultar el chat de IA",
+        "stop": "Parar la respuesta del agente"
+      },
+      "runs": {
+        "toggle": "Mostrar u ocultar las sesiones de agentes"
       },
       "issue": {
-        "new": "Nuevo ticket"
+        "new": "Nuevo ticket",
+        "next": "Abrir el siguiente ticket en el panel lateral",
+        "prev": "Abrir el ticket anterior en el panel lateral"
       },
       "initiative": {
         "new": "Nueva iniciativa"
@@ -74,9 +93,12 @@
       },
       "board": {
         "select-all": "Seleccionar todos los tickets del tablero"
+      },
+      "filter": {
+        "open": "Abrir el menú de filtros"
       }
     },
-    "conflict": "Ya la usa {command}"
+    "conflict": "{command} también usa esta combinación. Cambia una de las dos."
   },
   "agentChat": {
     "emptyHint": "Envía un mensaje para probar cómo responde este agente y qué herramientas usa.",
@@ -85,6 +107,7 @@
     "send": "Enviar",
     "sendHint": "Enter para enviar, ⌘/Ctrl+Enter para una línea nueva",
     "stop": "Parar",
+    "stopHint": "Esc para parar",
     "stopped": "Parado",
     "loadingEarlier": "Cargando mensajes anteriores…",
     "messages": "Mensajes de la conversación",
@@ -121,6 +144,11 @@
     "importFailed": "La importación ha fallado.",
     "importConfirmed": "Se {count, plural, one {ha creado # ticket} other {han creado # tickets}}",
     "importSkippedRow": "Fila saltada {row}: {reason}",
+    "importSkipReasons": {
+      "emptyTitle": "El título está vacío",
+      "duplicateTitle": "Ya existe un ticket con este título",
+      "invalidDate": "«{value}» no es una fecha válida"
+    },
     "contextSize": "Contexto de la conversación: {count, plural, one {# token} other {# tokens}}",
     "contextUnavailable": "El tamaño del contexto no está disponible para este agente"
   },
@@ -134,18 +162,21 @@
     "fullDetails": "Detalles completos del ticket",
     "fullDetailsHint": "Asignatarios, etiquetas, campos personalizados y actividad.",
     "includeSubpages": "Incluir subpáginas",
-    "includeSubpagesHint": "Quien tenga el enlace también puede leer las páginas que hay debajo de esta.",
-    "includeIssues": "Mostrar incidencias vinculadas",
-    "includeIssuesHint": "Las incidencias de este proyecto que nombran las páginas muestran su título y estado, y se abren en modo lectura: descripción, estado, tipo, prioridad y fechas. Sin comentarios ni personas.",
     "throughDocuments": "Pública a través de documentos compartidos",
     "throughDocumentsHint": "Estas páginas compartidas nombran esta incidencia y muestran incidencias vinculadas, así que se puede leer desde sus enlaces.",
-    "overviewTitle": "Público",
-    "overviewDescription": "Todo lo de este proyecto que cualquiera con el enlace puede leer, y cuándo deja de funcionar cada enlace.",
-    "overviewEmpty": "No hay nada de este proyecto compartido públicamente.",
+    "overviewDescription": "Lo que cualquiera con un enlace puede leer en este proyecto.",
+    "overviewEmptyTitle": "Todavía no hay enlaces públicos",
+    "overviewEmptyDescription": "Muestra un ticket, un documento o una vista a alguien sin cuenta, como un cliente. El enlace se crea en el propio ticket, documento o vista.",
+    "overviewOffTitle": "Los enlaces públicos están desactivados",
+    "overviewOffDescription": "El propietario puede activarlos en los ajustes del espacio de trabajo.",
     "overviewClosed": "Los enlaces públicos están desactivados en este proyecto. Estos enlaces no se abren hasta que se activen de nuevo. Aún puedes revocarlos.",
-    "overviewDocuments": "Documentos",
-    "overviewIssues": "Incidencias",
-    "overviewViews": "Vistas",
+    "overviewType": "Tipo",
+    "overviewDocument": "Documento",
+    "overviewIssue": "Ticket",
+    "overviewView": "Vista",
+    "overviewAlsoShows": "También muestra",
+    "overviewSubpages": "Subpáginas",
+    "overviewLinkedIssues": "Tickets vinculados",
     "revokeAll": "Revocar todos los enlaces",
     "revokeAllTitle": "¿Revocar todos los enlaces públicos?",
     "revokeAllHint": "Todos los enlaces públicos de este proyecto que puedes cambiar dejan de funcionar a la vez. Compartir de nuevo crea enlaces nuevos.",
@@ -168,6 +199,14 @@
   "clearSearch": "Limpiar la búsqueda",
   "hide": "Ocultar",
   "show": "Mostrar",
+  "filter": "Filtrar",
+  "filterBy": "Filtrar por",
+  "clearFilters": "Quitar filtros",
+  "removeFilter": "Quitar el filtro {filter}",
+  "search": "Buscar",
+  "nothingFound": "No se encontró nada",
+  "findProject": "Buscar un proyecto",
+  "shownFilters": "Se muestran:",
   "copy": "Copiar",
   "copied": "Copiado",
   "change": "Cambiar",
@@ -189,6 +228,17 @@
   "toggleSidebar": "Cambiar la barra lateral",
   "system": "Sistema",
   "genericError": "Algo ha salido mal",
+  "checklistGate": {
+    "title": "Mover a {column}",
+    "rule": "En este proyecto un ticket solo se cierra cuando sus listas de comprobación están hechas. Marca lo terminado.",
+    "ruleMany": "Algunos tickets tienen elementos pendientes. Marca lo terminado o mueve ahora los que están listos.",
+    "left": "{count, plural, one {Queda # elemento} other {Quedan # elementos}}",
+    "allTicked": "Todo marcado",
+    "issueLeft": "quedan {count}",
+    "ready": "Listo",
+    "moveReady": "Mover listos ({count})",
+    "moveAll": "Mover todos ({count})"
+  },
   "commandPalette": "Paleta de comandos",
   "commandPaletteHint": "Busca un comando para ejecutar…",
   "scrollToEnd": "Desplazar al final",
@@ -196,6 +246,10 @@
   "editor": {
     "linkUrl": "URL del enlace",
     "codeBlock": "Bloque de código",
+    "diagram": "Diagrama",
+    "diagramCode": "Código",
+    "diagramView": "Diagrama",
+    "diagramError": "No se ha podido dibujar el diagrama:",
     "table": "Tabla",
     "tableAddRow": "Añadir fila",
     "tableDeleteRow": "Eliminar fila",
@@ -207,7 +261,8 @@
     "noImages": "Todavía no hay imágenes adjuntas. Sube una desde el panel de Adjuntos, o suéltala directamente en el editor.",
     "image": "Imagen",
     "linkPreview": "Vista previa del enlace",
-    "openPreviewLink": "Abrir {name} en una pestaña nueva",
+    "personCard": "Ficha de la persona",
+    "openIssues": "{count, plural, one {# tarea abierta} other {# tareas abiertas}}",
     "loadingPreview": "Cargando la vista previa…",
     "previewUnavailable": "No hay una vista previa disponible. Abre el enlace para ver esta página.",
     "internalPage": "Página de ItsAPlan",
@@ -227,7 +282,23 @@
     "editLink": "Editar enlace",
     "retryPreview": "Intentar de nuevo",
     "copyLinkFailed": "No se ha podido copiar el enlace. Selecciona y copia la URL de arriba.",
-    "todoList": "Lista de tareas"
+    "todoList": "Lista de tareas",
+    "blocks": "Bloques",
+    "mentionMembers": "Miembros",
+    "mentionAgents": "Agentes",
+    "link": "Enlace",
+    "linkPlaceholder": "Pega o escribe un enlace",
+    "applyLink": "Aplicar",
+    "open": "Abrir",
+    "heading1": "Título 1",
+    "heading2": "Título 2",
+    "bold": "Negrita",
+    "italic": "Cursiva",
+    "strike": "Tachada",
+    "inlineCode": "Código en línea",
+    "quote": "Cita",
+    "bulletList": "Lista con puntos",
+    "numberedList": "Lista numerada"
   },
   "chart": {
     "download": "Guardar gráfico",
@@ -304,5 +375,51 @@
     "range": "{first}-{last} de {total}"
   },
   "upgradeToPro": "Pasar a Pro",
-  "signingOut": "Cerrando sesión…"
+  "signingOut": "Cerrando sesión…",
+  "slackApp": {
+    "setup": "Crea una app en api.slack.com/apps con el scope de bot chat:write y la Redirect URL. Instálala en tu espacio de trabajo de Slack y copia el Client ID y el secreto desde Basic Information.",
+    "botToken": "Token del bot",
+    "botTokenHint": "En OAuth & Permissions. Slack lo comprueba al guardar.",
+    "clientId": "Client ID",
+    "clientSecret": "Secreto de cliente",
+    "redirectUrl": "Redirect URL",
+    "redirectUrlHint": "Añádela en Slack, en OAuth & Permissions → Redirect URLs.",
+    "workspace": "Espacio de trabajo de Slack",
+    "workspaceHint": "El espacio de trabajo de Slack donde está instalada la app. Solo pueden conectarse cuentas de ese espacio."
+  },
+  "discordApp": {
+    "setup": "Crea una aplicación en discord.com/developers/applications. Copia el token del bot desde Bot y el secreto de cliente desde OAuth2, donde también añades la Redirect URL. Después añade el bot a tu servidor de Discord: solo puede escribir a quienes comparten un servidor con él.",
+    "botToken": "Token del bot",
+    "botTokenHint": "En la página Bot de la aplicación. Discord lo comprueba al guardar.",
+    "clientSecret": "Secreto de cliente",
+    "clientSecretHint": "En OAuth2. Los miembros conectan su cuenta de Discord con él.",
+    "redirectUrl": "Redirect URL",
+    "redirectUrlHint": "Añádela en Discord, en OAuth2 → Redirects.",
+    "application": "Aplicación de Discord",
+    "applicationHint": "La aplicación a la que pertenece el token del bot. Los miembros ven su nombre al conectarse."
+  },
+  "fromHost": "Desde {host}",
+  "findTeam": "Buscar un equipo",
+  "avatar": {
+    "title": "Avatar",
+    "upload": "Subir",
+    "change": "Cambiar",
+    "uploading": "Subiendo…",
+    "updated": "El avatar se ha actualizado",
+    "removed": "El avatar se ha quitado",
+    "tooLarge": "La imagen excede el límite de {mb} MB",
+    "formats": "PNG, JPEG, GIF, WebP o AVIF.",
+    "maxSize": "Hasta {mb} MB."
+  },
+  "projectSources": {
+    "title": "Equipos y proyectos",
+    "wholeTeam": "todos los proyectos, también los nuevos",
+    "onlyMe": "Solo yo",
+    "workspace": "Espacio de trabajo"
+  },
+  "loadFailed": {
+    "title": "No se pudieron cargar los datos",
+    "hint": "Comprueba tu conexión e inténtalo otra vez.",
+    "retry": "Reintentar"
+  }
 }

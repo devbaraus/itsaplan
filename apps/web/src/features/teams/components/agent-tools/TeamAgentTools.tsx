@@ -4,30 +4,33 @@ import type { ConfiguredTool } from '@/lib/api/endpoints/agentTools';
 import type { IntegrationMeta } from '@/lib/api/endpoints/integrations';
 import { useDeleteConfiguredTool } from '@/services/customTools.service';
 import { Table, TableBody, TableHead, TableHeader, TableRow } from '@/components/ui/table';
-import { EmptyState } from '@/components/common/page/EmptyState';
-import ListSkeleton from '@/components/common/skeleton/ListSkeleton';
 import ConfirmDialog from '@/components/common/overlay/ConfirmDialog';
-import { integrationLabel } from '@/utils/integrationLabels';
+import { integrationOf } from '@/utils/integrationLabels';
+import { emphasis } from '@/utils/emphasis';
+import type { ToolSourceEntry } from '../../types/toolSource';
 import { ToolConfigRow } from './ToolConfigRow';
 
 // The team's configured tools as a table: a catalog tool bound to an integration
-// credential, callable by the internal agents of every project the team owns. Adding
-// happens in a dialog opened from the section header; deleting confirms first.
-// Enabling a configured tool on an agent is done in the agent editor.
+// credential, or a tool the team defines, callable by the agents of every project the
+// team owns. Adding happens in a dialog opened from the section header, a tool the team
+// defines opens in its source's panel; deleting confirms first. Enabling a configured
+// tool on an agent is done in the agent editor.
 export default function TeamAgentTools({
   teamId,
   catalog,
   tools,
-  pending,
   canDelete,
   searchTerm,
+  sources,
+  onOpen,
 }: {
   teamId: number;
   catalog: IntegrationMeta[];
   tools: ConfiguredTool[];
-  pending: boolean;
   canDelete: boolean;
   searchTerm: string | undefined;
+  sources: ToolSourceEntry[];
+  onOpen: (tool: ConfiguredTool) => void;
 }) {
   const t = useTranslations('teams.tools');
   const tCommon = useTranslations('common');
@@ -37,21 +40,22 @@ export default function TeamAgentTools({
   const catalogTools = useMemo(() => catalog.flatMap((i) => i.tools), [catalog]);
   const catalogTool = (toolKey: string) => catalogTools.find((tool) => tool.key === toolKey);
 
-  if (pending) return <ListSkeleton rows={3} rowClassName="h-12" />;
-  if (tools.length === 0)
-    return searchTerm === undefined ? (
-      <EmptyState title={t('empty')} description={t('emptyHint')} />
-    ) : (
-      <p className="text-sm text-muted-foreground">{t('noMatches', { query: searchTerm })}</p>
-    );
+  if (tools.length === 0) {
+    if (searchTerm !== undefined)
+      return (
+        <p className="text-sm text-muted-foreground">{t('noMatches', { query: searchTerm })}</p>
+      );
+    return <p className="text-sm text-muted-foreground">{t('noGroupMatches')}</p>;
+  }
 
   return (
     <div className="overflow-x-auto">
       <Table className="min-w-[760px] table-fixed">
         <colgroup>
-          <col className="w-[58%]" />
-          <col className="w-[32%]" />
-          <col className="w-[10%]" />
+          <col className="w-[50%]" />
+          <col className="w-[28%]" />
+          <col className="w-[13%]" />
+          <col className="w-[9%]" />
         </colgroup>
         <TableHeader>
           <TableRow className="hover:bg-transparent">
@@ -59,22 +63,32 @@ export default function TeamAgentTools({
             <TableHead className="text-xs font-medium text-muted-foreground">
               {t('scopes')}
             </TableHead>
+            <TableHead className="text-xs font-medium text-muted-foreground">
+              {t('dateAdded')}
+            </TableHead>
             <TableHead className="text-end text-xs font-medium text-muted-foreground">
               {tCommon('actions')}
             </TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
-          {tools.map((tool) => (
-            <ToolConfigRow
-              key={tool.id}
-              tool={tool}
-              meta={catalogTool(tool.toolKey)}
-              integrationLabel={integrationLabel(catalog, tool.integrationKey)}
-              canDelete={canDelete}
-              onDelete={() => setDeleting(tool)}
-            />
-          ))}
+          {tools.map((tool) => {
+            const source = sources.find((one) => one.key === tool.source);
+            const Row = (source?.kind === 'source' && source.Row) || ToolConfigRow;
+            const integration = integrationOf(catalog, tool.integrationKey);
+            return (
+              <Row
+                key={tool.id}
+                tool={tool}
+                meta={catalogTool(tool.toolKey)}
+                integration={integration}
+                locked={source?.kind === 'locked' || !!integration.locked}
+                canDelete={canDelete}
+                onOpen={source?.kind === 'source' ? () => onOpen(tool) : undefined}
+                onDelete={() => setDeleting(tool)}
+              />
+            );
+          })}
         </TableBody>
       </Table>
 
@@ -89,7 +103,7 @@ export default function TeamAgentTools({
           onClose={() => setDeleting(null)}
         >
           <div className="text-sm text-muted-foreground">
-            {t('deleteMessage', { tool: catalogTool(deleting.toolKey)?.label ?? deleting.toolKey })}
+            {t.rich('deleteMessage', { name: deleting.label, ...emphasis })}
           </div>
         </ConfirmDialog>
       )}

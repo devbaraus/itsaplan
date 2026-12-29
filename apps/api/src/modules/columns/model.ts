@@ -1,4 +1,5 @@
 import { t } from 'elysia';
+import { orderedIdsField } from '#shared/reorder';
 
 export const stateType = t.Union([
   t.Literal('backlog'),
@@ -33,24 +34,23 @@ export const createColumnBody = t.Object({
       t.Integer({
         minimum: 1,
         description:
-          'How many issues this column should hold. null for no limit. ' +
-          'Enforced only when wipMode is "hard".',
+          'Max issues in the column, or null for no limit. Enforced only when wipMode is "hard".',
       }),
     ),
   ),
   wipMode: t.Optional(
     t.Union([t.Literal('soft'), t.Literal('hard')], {
       description:
-        'What happens at wipLimit: "soft" only warns on the board, ' +
-        '"hard" refuses an issue entering a full column with a 409.',
+        "'soft' only warns on the board. 'hard' refuses " +
+        'an issue that enters a full column, with 409.',
     }),
   ),
   autoAssignUserId: t.Optional(
     t.Nullable(
       t.String({
         description:
-          'A project member every issue entering this column is assigned to, ' +
-          'replacing its current assignee. null for no automatic assignment.',
+          'Project member to assign every issue that enters ' +
+          'the column, replacing its assignee. null turns it off.',
       }),
     ),
   ),
@@ -59,10 +59,22 @@ export const createColumnBody = t.Object({
 export const updateColumnBody = t.Partial(createColumnBody);
 
 export const reorderColumnsBody = t.Object({
-  orderedIds: t.Array(t.Integer(), { minItems: 1 }),
+  orderedIds: orderedIdsField,
 });
+
+export const ColumnIssueCountResponse = t.Object({ total: t.Number(), archived: t.Number() });
 
 export const deleteColumnBody = t.Union([
   t.Object({ mode: t.Literal('move'), targetColumnId: t.Integer() }),
-  t.Object({ mode: t.Literal('delete') }),
+  t.Object({
+    mode: t.Literal('delete'),
+    issueCount: t.Optional(
+      t.Integer({
+        minimum: 0,
+        description:
+          'The issue count the caller confirmed, from the issue-count route. The delete is ' +
+          'refused with 409 when the column holds a different number.',
+      }),
+    ),
+  }),
 ]);

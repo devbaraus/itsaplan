@@ -1,10 +1,10 @@
 import { useEffect, useState } from 'react';
 import { useTranslations } from 'next-intl';
-import type { ActionDef, ActionEffect } from '@/lib/api/endpoints/actions';
+import type { ActionDef, ActionEffect, ActionBlocks } from '@/lib/api/endpoints/actions';
 import type { CustomField } from '@/lib/api/endpoints/customFields';
 import type { ProjectDetail } from '@/lib/api/endpoints/projects';
 import {
-  useActionsQuery,
+  useAllActionsQuery,
   useCreateAction,
   useDeleteAction,
   useUpdateAction,
@@ -12,11 +12,18 @@ import {
 import { EMPTY_FILTER_SET, type FilterSet } from '@/utils/filters';
 import { EmptyState } from '@/components/common/page/EmptyState';
 import ListSkeleton from '@/components/common/skeleton/ListSkeleton';
+import { emphasis } from '@/utils/emphasis';
 import SettingsConfirmDeleteDialog from '../crud/SettingsConfirmDeleteDialog';
 import { SettingsActionDialog } from './SettingsActionDialog';
 import { SettingsActionsTable } from './SettingsActionsTable';
 
-type ActionSeed = { name: string; icon: string; condition: FilterSet; effect: ActionEffect };
+type ActionSeed = {
+  name: string;
+  icon: string;
+  condition: FilterSet;
+  effect: ActionEffect;
+  extensions: ActionBlocks;
+};
 
 // Project settings tab for manual actions. Each action is a saved macro: a
 // condition selecting which issues it applies to and an effect applied in one
@@ -35,7 +42,7 @@ export default function SettingsActions({
 }) {
   const t = useTranslations('settings.actions');
   const projectKey = project.project.ref;
-  const actionsQuery = useActionsQuery(projectKey);
+  const actionsQuery = useAllActionsQuery(projectKey);
   const actions = actionsQuery.data ?? [];
   const createAction = useCreateAction(projectKey);
   const updateAction = useUpdateAction(projectKey);
@@ -60,6 +67,7 @@ export default function SettingsActions({
       icon: action.icon,
       condition: action.condition,
       effect: action.effect,
+      extensions: action.extensions,
     });
     setEditing('new');
   }
@@ -100,7 +108,6 @@ export default function SettingsActions({
       {showDialog && (
         <SettingsActionDialog
           key={editingAction?.id ?? 'new'}
-          projectKey={projectKey}
           project={project}
           customFields={customFields}
           mode={editingAction ? 'edit' : 'new'}
@@ -108,6 +115,7 @@ export default function SettingsActions({
           initialIcon={editingAction?.icon ?? newSeed?.icon ?? ''}
           initialCondition={editingAction?.condition ?? newSeed?.condition ?? EMPTY_FILTER_SET}
           initialEffect={editingAction?.effect ?? newSeed?.effect ?? {}}
+          initialExtensions={editingAction?.extensions ?? newSeed?.extensions ?? {}}
           saving={saving}
           onSave={saveAction}
           onClose={() => setEditing(null)}
@@ -116,9 +124,9 @@ export default function SettingsActions({
 
       {deleting && (
         <SettingsConfirmDeleteDialog
-          title={t('deleteTitle', { name: deleting.name })}
+          title={t('delete')}
           confirmLabel={t('delete')}
-          message={t('deleteMessage')}
+          message={t.rich('deleteMessage', { name: deleting.name, ...emphasis })}
           onClose={() => setDeleting(null)}
           onConfirm={async () => {
             await deleteAction.mutateAsync(deleting.id);

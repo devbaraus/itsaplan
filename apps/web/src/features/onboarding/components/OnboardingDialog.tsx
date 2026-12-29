@@ -3,24 +3,18 @@
 import { useRef, useState } from 'react';
 import { useTranslations } from 'next-intl';
 import { X } from 'lucide-react';
-import { proEdition } from '@/cloud';
+import { proEdition, useBrand } from '@/cloud';
 import { Dialog, DialogClose, DialogContent, DialogTitle } from '@/components/ui/dialog';
 import { ONBOARDING_SLIDES as slides } from '../utils/slides';
 import OnboardingFooter from './OnboardingFooter';
 import OnboardingSlide from './OnboardingSlide';
 
 // The slides sit side by side in a strip that scrolls and snaps, so a swipe moves them as
-// well as the buttons do. Unless closable, it has no close button and ignores Escape and
-// clicks outside: it ends only with the button on the last slide.
-export default function OnboardingDialog({
-  closable,
-  onClose,
-}: {
-  closable: boolean;
-  onClose: () => void;
-}) {
+// well as the buttons do.
+export default function OnboardingDialog({ onClose }: { onClose: () => void }) {
   const t = useTranslations('onboarding');
   const tCommon = useTranslations('common');
+  const brand = useBrand();
   const trackRef = useRef<HTMLDivElement>(null);
   const [index, setIndex] = useState(0);
 
@@ -38,13 +32,13 @@ export default function OnboardingDialog({
   };
 
   return (
-    <Dialog open onOpenChange={(open) => !open && closable && onClose()}>
+    <Dialog open onOpenChange={(open) => !open && onClose()}>
       <DialogContent
         showCloseButton={false}
         aria-describedby={undefined}
         className="gap-0 overflow-hidden p-0 sm:max-w-[640px]"
       >
-        <DialogTitle className="sr-only">{t('label')}</DialogTitle>
+        <DialogTitle className="sr-only">{t('label', { app: brand.name })}</DialogTitle>
         <div
           ref={trackRef}
           onScroll={onScroll}
@@ -57,16 +51,14 @@ export default function OnboardingDialog({
         <OnboardingFooter
           count={slides.length}
           index={index}
-          proLink={!proEdition && Boolean(slides[index]?.proLink)}
+          proFeature={proEdition ? undefined : slides[index]?.proFeature}
           onGo={go}
           onDone={onClose}
         />
-        {closable && (
-          <DialogClose className="absolute end-3 top-3 inline-flex size-8 items-center justify-center rounded-lg bg-background/70 text-foreground backdrop-blur-sm transition-colors hover:bg-background focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-hidden">
-            <X className="size-4" />
-            <span className="sr-only">{tCommon('close')}</span>
-          </DialogClose>
-        )}
+        <DialogClose className="absolute end-3 top-3 inline-flex size-8 items-center justify-center rounded-lg bg-background/70 text-foreground backdrop-blur-sm transition-colors hover:bg-background focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-hidden">
+          <X className="size-4" />
+          <span className="sr-only">{tCommon('close')}</span>
+        </DialogClose>
       </DialogContent>
     </Dialog>
   );

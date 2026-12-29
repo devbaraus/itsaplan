@@ -21,6 +21,7 @@
   "subtasksDone": "{total} alt işten {done} tanesi tamamlandı",
   "wip": {
     "reached": "{column} sınırı olan {limit} iş sayısına ulaştı.",
+    "reachedIn": "{project} projesindeki {column} sınırı olan {limit} iş sayısına ulaştı.",
     "tooltip": "Devam eden iş (WIP) sınırı: {max}",
     "count": "{count} / {max}",
     "filteredCount": "{total} işten {shown} gösteriliyor / {max}",
@@ -37,10 +38,12 @@
     "labels": "Etiketler",
     "estimatePoints": "Hikâye puanı",
     "estimateTime": "Süre",
+    "loggedTime": "Kaydedilen",
     "startDate": "Başlangıç",
     "dueDate": "Bitiş",
     "created": "Oluşturulma",
-    "updated": "Güncellenme"
+    "updated": "Güncellenme",
+    "project": "Proje"
   },
   "calendar": {
     "previousMonth": "Önceki ay",
@@ -74,6 +77,7 @@
       "custom": "Tüm işlerin tarihi var."
     }
   },
+  "noAccess": "İş maddelerine erişiminiz yok.",
   "empty": {
     "title": "İş yok",
     "description": "İşler burada görünecek.",
@@ -104,12 +108,10 @@
   },
   "removal": {
     "archive": {
-      "title": "{count, plural, other {# iş arşivlensin mi?}}",
       "confirm": "{count, plural, one {# işi arşivle} other {# işi arşivle}}",
       "description": "Panodan kaldırılır ve daha sonra geri yüklenebilir."
     },
     "delete": {
-      "title": "{count, plural, other {# iş silinsin mi?}}",
       "confirm": "{count, plural, one {# işi sil} other {# işi sil}}",
       "description": "Yorumları, etkinlik geçmişi ve ekleri de silinecek. Bu işlem geri alınamaz."
     }
@@ -126,6 +128,33 @@
     "noType": "Tür yok",
     "noInitiative": "Girişim yok",
     "noCycle": "Döngü yok",
+    "noSource": "Kaynak yok",
     "noMember": "Değer yok"
+  },
+  "boardDrop": {
+    "otherProject": "Bu iş maddesi {project} içinde, {name} projesine taşınamaz.",
+    "noColumn": "{project} içinde “{name}” sütunu yok.",
+    "noType": "{project} içinde “{name}” türü yok.",
+    "noCycle": "“{name}” döngüsü {project} içinde değil.",
+    "noMember": "{name}, {project} üyesi değil.",
+    "moved": "{identifier} olarak taşındı"
+  },
+  "boards": {
+    "title": "Panolar",
+    "newBoard": "Yeni pano",
+    "emptyTitle": "Henüz pano yok",
+    "emptyDescription": "Pano, birkaç ekibin ve projenin iş maddelerini tek yerde gösterir.",
+    "options": "Pano seçenekleri",
+    "addFavorite": "Favorilere ekle",
+    "removeFavorite": "Favorilerden çıkar",
+    "edit": "Filtreleri ve görünümü düzenle",
+    "settings": "Pano ayarları",
+    "delete": "Panoyu sil",
+    "deleteText": "<b>{name}</b> onu gören herkes için silinir. İş maddeleri projelerinde kalır.",
+    "deleted": "Pano silindi",
+    "saved": "Pano kaydedildi",
+    "created": "Pano oluşturuldu",
+    "namePlaceholder": "Mobil sürüm",
+    "create": "Pano oluştur"
   }
 }

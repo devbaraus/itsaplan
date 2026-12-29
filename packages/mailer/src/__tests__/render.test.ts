@@ -4,9 +4,13 @@ import {
   LOCALES,
   defaultEmailText,
   emailTemplate,
+  emailPhrase,
   emailTemplates,
   missingLayoutPlaceholders,
+  noticeMessage,
+  noticeTemplate,
   renderEmail,
+  SITE_VARIABLES,
   setExtraEmailTemplates,
   unknownEmailVariables,
   unknownLayoutPlaceholders,
@@ -29,6 +33,7 @@ function render(
     url?: string | null;
     locale?: Locale;
     layout?: EmailLayout;
+    logoUrl?: string | null;
   } = {},
 ) {
   return renderEmail({
@@ -37,7 +42,7 @@ function render(
     locale: options.locale ?? 'en',
     vars: options.vars ?? {},
     url: options.url,
-    site,
+    site: { ...site, logoUrl: options.logoUrl === undefined ? site.logoUrl : options.logoUrl },
   });
 }
 
@@ -79,6 +84,11 @@ describe('renderEmail', () => {
     expect(email.text).toBe('{ref} WEB-1');
   });
 
+  it('keeps template code of other languages in a value as typed', () => {
+    const reply = '{{name}} {% if x %} #{y} ${z}';
+    expect(render({ body: '{reply}' }, { vars: { reply } }).html).toContain(`<p>${reply}</p>`);
+  });
+
   it('leaves a name with no value in place, also one every object inherits', () => {
     expect(render({ body: '{nothing} {constructor}' }).text).toBe('{nothing} {constructor}');
   });
@@ -91,6 +101,29 @@ describe('renderEmail', () => {
   it('keeps the line breaks of a value in the HTML', () => {
     const email = render({ body: '{quote}' }, { vars: { quote: 'one\ntwo' } });
     expect(email.html).toContain('one<br>two');
+  });
+
+  it('leaves out a paragraph that is one empty variable', () => {
+    const body = 'Declined.\n\n{reason}\n\nBye, {name}.';
+    const url = 'https://plan.test';
+    const without = render({ body }, { vars: { reason: '', name: '' }, url });
+    expect(without.text).toBe(`Declined.\n\nBye, .\n\n${url}`);
+    expect(without.html).toContain('<p>Declined.</p>\n<p>Bye, .</p>');
+    const last = render({ body: 'Declined.\n\n{reason}' }, { vars: { reason: '' }, url });
+    expect(last.text).toBe(`Declined.\n\n${url}`);
+    expect(render({ body }, { vars: { reason: 'Late', name: 'Bo' } }).text).toBe(
+      'Declined.\n\nLate\n\nBye, Bo.',
+    );
+  });
+
+  it('leaves out a line and a quote that are one empty variable', () => {
+    const body = '**{title}**\n{project}\n{due}\n\n> {comment}\n\nBye.';
+    const vars = { title: 'Login', project: 'Website', due: '', comment: '' };
+    expect(render({ body }, { vars }).text).toBe('Login\nWebsite\n\nBye.');
+    expect(render({ body }, { vars }).html).not.toContain('blockquote');
+    const full = render({ body }, { vars: { ...vars, due: 'Due Dec 30', comment: 'One\n<two>' } });
+    expect(full.text).toBe('Login\nWebsite\nDue Dec 30\n\nOne\n<two>\n\nBye.');
+    expect(full.html).toContain('One<br>&lt;two&gt;');
   });
 
   it('renders the Markdown of the text, and leaves plain words in the text part', () => {
@@ -182,7 +215,19 @@ describe('renderEmail', () => {
     expect(email.html).toContain('<title>Subject</title>');
     expect(email.html).toContain('class="page" style="margin: 0;"');
     expect(email.html).toContain('@media (max-width: 600px)');
-    expect(email.html).toContain('It&#39;s a Plan https://plan.test');
+    expect(email.html).toContain("It's a Plan https://plan.test");
+  });
+
+  it('keeps CSS that has no place on an element, and a stylesheet link as written', () => {
+    const link = '<link rel="stylesheet" href="http://127.0.0.1:9/a.css">';
+    const layout = {
+      html: `<html><head>${link}</head><body class="page">{content}{button}</body></html>`,
+      css: ':root { --ink: #111; }\n.page { color: var(--ink); }\n.page:hover { color: red; }',
+    };
+    const { html } = render({}, { layout });
+    expect(html).toContain(link);
+    expect(html).toContain('class="page" style="color: #111;"');
+    expect(html).toContain('.page:hover { color: red; }');
   });
 
   it('renders the default layout', () => {
@@ -190,6 +235,42 @@ describe('renderEmail', () => {
     expect(email.html).toContain('class="button"');
     expect(email.html).toContain('src="https://plan.test/logo.png"');
     expect(email.html).not.toContain('{');
+  });
+
+  it('leaves the logo out of the layout when the instance has none', () => {
+    const email = render({}, { layout: DEFAULT_EMAIL_LAYOUT, logoUrl: null });
+    expect(email.html).not.toContain('<img');
+    expect(email.html).not.toContain('class="header"');
+    expect(email.html).not.toContain('{');
+    const own = render(
+      {},
+      {
+        layout: { ...DEFAULT_EMAIL_LAYOUT, html: '<p><img src="{logo_url}"> {content}</p>' },
+        logoUrl: null,
+      },
+    );
+    expect(own.html).not.toContain('<img');
+    expect(own.html).toContain('<p> ');
+    const many = render(
+      {},
+      {
+        layout: {
+          ...DEFAULT_EMAIL_LAYOUT,
+          html: `${'<img src="{logo_url}">'.repeat(5000)}{content}`,
+        },
+        logoUrl: null,
+      },
+    );
+    expect(many.html).not.toContain('<img');
+  });
+
+  it("fills the instance's name in any email, unless the template has a variable of that name", () => {
+    expect(render({ subject: 'Hello from {site_name}' }).subject).toBe("Hello from It's a Plan");
+    const own = render({ subject: '{site_name}' }, { vars: { site_name: 'Own' } });
+    expect(own.subject).toBe('Own');
+    expect(unknownEmailVariables({ subject: '{site_name}', body: 'x', button: '' }, [])).toEqual(
+      [],
+    );
   });
 });
 
@@ -260,7 +341,9 @@ describe('the default texts', () => {
   it('use only the variables their template declares, the same ones in every language', () => {
     for (const template of emailTemplates()) {
       const english = namesIn(template.texts.en);
-      expect(english.filter((name) => !(name in template.samples))).toEqual([]);
+      expect(
+        english.filter((name) => !(name in template.samples) && !SITE_VARIABLES.includes(name)),
+      ).toEqual([]);
       for (const locale of LOCALES) {
         const names = namesIn(defaultEmailText(template, locale));
         expect({ template: template.key, locale, names: [...new Set(names)] }).toEqual({
@@ -269,6 +352,15 @@ describe('the default texts', () => {
           names: [...new Set(english)],
         });
       }
+    }
+  });
+
+  it('fill the words around a value in every language', () => {
+    for (const locale of LOCALES) {
+      expect(emailPhrase('due', locale, { date: 'Dec 30' })).toContain('Dec 30');
+      const more = emailPhrase('more', locale, { names: 'WEB-1', count: '3' });
+      expect(more).toContain('WEB-1');
+      expect(more).toContain('3');
     }
   });
 
@@ -281,6 +373,56 @@ describe('the default texts', () => {
         expect(text.button !== '').toBe(template.samplePath !== null);
       }
     }
+  });
+});
+
+describe('a notification', () => {
+  const notice = noticeTemplate({
+    key: 'formReceived',
+    group: 'forms',
+    samples: { actor: 'Alex Kim', title: 'Checkout fails', project: 'Website', comment: 'Help' },
+    samplePath: '/acme/-/requests',
+    notice: {
+      emoji: '📥',
+      object: '{title}',
+      quote: 'comment',
+      texts: {
+        en: {
+          head: '{actor} sent a request',
+          subject: 'New request: {title}',
+          button: 'Accept or decline',
+          detail: 'From {actor}',
+          note: 'It waits for you.',
+        },
+      },
+    },
+  });
+
+  it('says the same in its email and in its message', () => {
+    setExtraEmailTemplates([notice]);
+    expect(render(defaultEmailText(notice, 'ru'), { vars: notice.samples }).text).toBe(
+      'Alex Kim sent a request\n\nCheckout fails\nWebsite\nFrom Alex Kim\n\nHelp\n\nIt waits for you.',
+    );
+    expect(noticeMessage('formReceived', 'ru', notice.samples)).toEqual({
+      emoji: '📥',
+      head: 'Alex Kim sent a request',
+      object: 'Checkout fails',
+      project: 'Website',
+      detail: 'From Alex Kim',
+      quote: 'Help',
+      action: 'Accept or decline',
+      note: 'It waits for you.',
+    });
+    setExtraEmailTemplates([]);
+  });
+
+  it('names what its button does in every language', () => {
+    const unnamed = emailTemplates()
+      .filter(({ notice: isNotice }) => isNotice)
+      .flatMap(({ key, samples }) =>
+        LOCALES.filter((locale) => !noticeMessage(key, locale, samples).action),
+      );
+    expect(unnamed).toEqual([]);
   });
 });
 

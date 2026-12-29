@@ -1,4 +1,5 @@
 import { db, projectMember, user, aiAgent } from '@repo/db';
+import { MENTION_RE } from '@repo/editor';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 
 // Mentions in a comment, an issue description or a markdown custom field. A mention
@@ -6,21 +7,15 @@ import { and, eq, inArray, sql } from 'drizzle-orm';
 // username. Resolving one gives the user ids the notification and agent-run fan-out
 // work with.
 
-// A handle holds letters, digits and . _ -, and never ends on . or -, so a mention
-// that closes a sentence keeps the punctuation out of the handle. The lookbehind
-// keeps an email address (name@example.com) and a doubled @ from reading as one.
-const HANDLE = '[a-zA-Z0-9_](?:[a-zA-Z0-9._-]*[a-zA-Z0-9_])?';
-const MENTION_RE = new RegExp(`(?<![\\w@.-])@(${HANDLE})`, 'g');
-export const MENTION_HANDLE_RE = new RegExp(`^${HANDLE}$`);
-
 // Markup an @ belongs to rather than addressing anyone: a fenced block, an inline
-// span of code, a link or an image, and a bare URL. The editor skips the same
-// markup when it renders the chips, so what reads as a mention is what notifies.
+// span of code, a link or an image, and a bare URL. An escaped backtick or bracket
+// opens none of them. The editor skips the same markup when it renders the chips, so
+// what reads as a mention is what notifies.
 // A span that fails to close stops at the next character that could open the same
 // span ([ inside a link, < inside an autolink), so a text of unclosed openers is
 // scanned once rather than once per opener.
 const NOT_A_MENTION_RE =
-  /```[\s\S]*?```|~~~[\s\S]*?~~~|`[^`]*`|!?\[[^[\]]*\]\([^)[]*\)|<[^<>\s]+>|\bhttps?:\/\/\S+/g;
+  /\\[\\`[\]]|```[\s\S]*?```|~~~[\s\S]*?~~~|`[^`]*`|!?\[(?:\\[\s\S]|[^[\]\\])*\]\((?:\\[\s\S]|[^)[\\])*\)|<[^<>\s]+>|(?<![a-z\d])(?:https?|ftp):\/\/\S+/gi;
 
 // Longer than any text the API accepts; a text past it is not scanned at all.
 const MAX_MENTION_TEXT_LENGTH = 100_000;
@@ -33,6 +28,19 @@ export function parseMentionHandles(text: string): string[] {
   for (const match of text.replace(NOT_A_MENTION_RE, ' ').matchAll(MENTION_RE))
     handles.add(match[1].toLowerCase());
   return [...handles];
+}
+
+// The text with each mention rewritten by `rewrite`, and code, links and URLs as they are.
+export function rewriteMentions(text: string, rewrite: (handle: string) => string): string {
+  const mentions = (part: string) =>
+    part.replace(MENTION_RE, (_mention, handle: string) => rewrite(handle));
+  let out = '';
+  let last = 0;
+  for (const skipped of text.matchAll(NOT_A_MENTION_RE)) {
+    out += mentions(text.slice(last, skipped.index)) + skipped[0];
+    last = skipped.index + skipped[0].length;
+  }
+  return out + mentions(text.slice(last));
 }
 
 // The handles an edit added to a text. Editing a description must only reach the
@@ -49,30 +57,31 @@ export interface MentionedUsers {
   agentUserIds: string[];
 }
 
-// The user ids behind the given handles: the project's members addressed by their
-// username, and its agents by theirs. A handle nobody in the project answers to is
-// dropped, an agent of the team that does not work in this project included — its
-// handle reads as plain text here. A member and an agent cannot share a handle — the
-// two are kept apart at the point either is named.
+// The user ids behind the given handles: the members of the project, or of any of the
+// projects, addressed by their username, and its agents by theirs. A handle nobody there
+// answers to is dropped, an agent of the team that does not work in such a project included —
+// its handle reads as plain text here. A member and an agent cannot share a handle — the two
+// are kept apart at the point either is named.
 export async function resolveMentionHandles(
-  projectId: number,
+  projectIds: number | number[],
   handles: string[],
 ): Promise<MentionedUsers> {
-  if (handles.length === 0) return { memberIds: [], agentUserIds: [] };
+  const ids = typeof projectIds === 'number' ? [projectIds] : projectIds;
+  if (handles.length === 0 || ids.length === 0) return { memberIds: [], agentUserIds: [] };
   const [memberRows, agentRows] = await Promise.all([
     db
-      .select({ userId: projectMember.userId })
+      .selectDistinct({ userId: projectMember.userId })
       .from(projectMember)
       .innerJoin(user, eq(user.id, projectMember.userId))
       .where(
-        and(eq(projectMember.projectId, projectId), inArray(sql`lower(${user.username})`, handles)),
+        and(inArray(projectMember.projectId, ids), inArray(sql`lower(${user.username})`, handles)),
       ),
     db
-      .select({ userId: aiAgent.userId })
+      .selectDistinct({ userId: aiAgent.userId })
       .from(aiAgent)
       .innerJoin(
         projectMember,
-        and(eq(projectMember.userId, aiAgent.userId), eq(projectMember.projectId, projectId)),
+        and(eq(projectMember.userId, aiAgent.userId), inArray(projectMember.projectId, ids)),
       )
       .where(inArray(sql`lower(${aiAgent.username})`, handles)),
   ]);

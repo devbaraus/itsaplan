@@ -74,6 +74,20 @@ describe('proxy', () => {
     const res = await run('/', undefined);
     assert.equal(res.headers.get('location'), 'http://localhost/login');
   });
+
+  it('carries the page a visitor without a session asked for', async () => {
+    const res = await run('/acme/-/inbox?notification=5');
+    const login = new URL(res.headers.get('location')!);
+    assert.equal(login.pathname, '/login');
+    assert.equal(login.searchParams.get('next'), '/acme/-/inbox?notification=5');
+  });
+
+  it('sends a signed-in user on to the page the login page carries, in this app only', async () => {
+    const inside = await run(`/login?next=${encodeURIComponent('/acme/-/inbox')}`, COOKIE);
+    assert.equal(inside.headers.get('location'), 'http://localhost/acme/-/inbox');
+    const outside = await run(`/login?next=${encodeURIComponent('//evil.test')}`, COOKIE);
+    assert.equal(outside.headers.get('location'), 'http://localhost/');
+  });
 });
 
 describe('proxy security headers', () => {
@@ -161,4 +175,19 @@ describe('proxy frames', () => {
     assert.equal(ancestors(await run('/projects', COOKIE)), "'none'");
     assert.deepEqual(asked, []);
   });
+});
+
+it('keeps the local draft key through sign-in and never redirects a share body to login', async () => {
+  const url = '/issue/share-target?draft=' + crypto.randomUUID();
+  const redirect = await run(url);
+  assert.equal(new URL(redirect.headers.get('location')!).searchParams.get('next'), url);
+  assert.equal((await run(url, COOKIE)).headers.get('location'), null);
+  const fallback = await proxy(
+    new NextRequest('http://localhost/issue/share-target', {
+      method: 'POST',
+      body: new FormData(),
+    }),
+  );
+  assert.equal(fallback.status, 303);
+  assert.equal(fallback.headers.get('location'), 'http://localhost/issue/share-target?draft=error');
 });

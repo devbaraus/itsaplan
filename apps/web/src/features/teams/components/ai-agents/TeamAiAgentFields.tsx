@@ -16,10 +16,9 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
-import { Switch } from '@/components/ui/switch';
 import { AGENT_KIND_ICON } from '../../utils/agentKindIcon';
 import { type AgentFormValue } from '../../utils/agentForm';
-import { AgentFormSection } from './AgentFormSection';
+import { TeamFormSection } from '../TeamFormSection';
 import AgentAccessSection from './AgentAccessSection';
 import AgentProjectsSection from './AgentProjectsSection';
 import AgentTokenSection from './AgentTokenSection';
@@ -34,9 +33,10 @@ import { useTranslations } from 'next-intl';
 // Which sections open when an existing agent is opened for editing, so the form reads
 // as a short list of sections instead of a wall of fields. Basics is not in it because
 // it never collapses; the API key section is, because an external agent is unusable
-// until its key is in the operator's hands. A new agent starts with all of them closed:
-// nothing is filled in yet, and the key section opens itself once a key is issued.
-const DEFAULT_OPEN: Record<string, boolean> = { access: true, projects: true, token: true };
+// until its key is in the operator's hands. A new agent starts with its projects open, since
+// it reaches nothing without one, and the key section opens itself once a key is issued.
+const DEFAULT_OPEN: Record<string, boolean> = { access: true, token: true };
+const DEFAULT_OPEN_NEW: Record<string, boolean> = { projects: true };
 
 // Radix Select forbids an empty-string item value, so the provider's default (a null
 // reasoning effort) uses this sentinel.
@@ -62,6 +62,7 @@ export default function TeamAiAgentFields({
   models,
   modelsLoading,
   agent,
+  avatar,
   skillsContent,
   skillsBadge,
   toolsContent,
@@ -87,6 +88,8 @@ export default function TeamAiAgentFields({
   // The saved agent, for the state only the server knows (its runner's presence).
   // Null while creating.
   agent: AiAgent | null;
+  // The avatar field of a saved agent the caller may change.
+  avatar: ReactNode;
   // The Skills section body, built by the parent (it owns the skill library and
   // links). Null when Skills does not apply; the section is hidden then.
   skillsContent?: ReactNode | null;
@@ -107,7 +110,7 @@ export default function TeamAiAgentFields({
   const t = useTranslations('teams.agents');
   const tCommon = useTranslations('common');
   const [openSections, setOpenSections] = useState<Record<string, boolean>>(
-    agent ? DEFAULT_OPEN : {},
+    agent ? DEFAULT_OPEN : DEFAULT_OPEN_NEW,
   );
   const sectionProps = (id: string) => ({
     open: openSections[id] ?? false,
@@ -134,6 +137,8 @@ export default function TeamAiAgentFields({
         </div>
       )}
 
+      {avatar}
+
       <div className="space-y-1.5">
         <label htmlFor="agent-name" className="text-sm font-medium">
           {tCommon('name')}
@@ -159,14 +164,6 @@ export default function TeamAiAgentFields({
         />
         <p className="text-xs text-muted-foreground">{t('usernameHint')}</p>
       </div>
-
-      <label className="flex cursor-pointer items-center justify-between gap-2">
-        <span>
-          <span className="text-sm font-medium">{t('chat')}</span>
-          <span className="block text-xs text-muted-foreground">{t('chatHint')}</span>
-        </span>
-        <Switch checked={value.chatEnabled} onCheckedChange={(v) => onChange({ chatEnabled: v })} />
-      </label>
 
       <AgentInstructionsField
         value={value.instructions}
@@ -253,7 +250,7 @@ export default function TeamAiAgentFields({
 
   const skillsSection =
     skillsContent != null ? (
-      <AgentFormSection
+      <TeamFormSection
         key="skills"
         {...sectionProps('skills')}
         icon={Sparkles}
@@ -262,12 +259,12 @@ export default function TeamAiAgentFields({
         headerRight={skillsBadge}
       >
         {skillsContent}
-      </AgentFormSection>
+      </TeamFormSection>
     ) : null;
 
   const toolsSection =
     toolsContent != null ? (
-      <AgentFormSection
+      <TeamFormSection
         key="tools"
         {...sectionProps('tools')}
         icon={Wrench}
@@ -276,11 +273,11 @@ export default function TeamAiAgentFields({
         headerRight={toolsBadge}
       >
         {toolsContent}
-      </AgentFormSection>
+      </TeamFormSection>
     ) : null;
 
   const advancedSection = (
-    <AgentFormSection
+    <TeamFormSection
       key="advanced"
       {...sectionProps('advanced')}
       icon={SlidersHorizontal}
@@ -385,7 +382,7 @@ export default function TeamAiAgentFields({
           </div>
         )}
       </div>
-    </AgentFormSection>
+    </TeamFormSection>
   );
 
   const stack =
@@ -396,6 +393,7 @@ export default function TeamAiAgentFields({
           tokenSection,
           accessSection,
           triggersSection,
+          toolsSection,
           connectionSection,
         ]
       : [

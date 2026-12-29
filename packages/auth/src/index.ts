@@ -1,13 +1,6 @@
-import { randomInt } from 'node:crypto';
-import {
-  TEAM_SLUG_PATTERN,
-  createWorkspace,
-  db,
-  insertOwnedTeam,
-  isReservedSlug,
-  type DbExecutor,
-} from '@repo/db';
-import { and, eq, gt, isNull, sql, type SQL } from 'drizzle-orm';
+import { createHash, randomInt } from 'node:crypto';
+import { createWorkspace, db, freeSlug, insertOwnedTeam, slugStem } from '@repo/db';
+import { and, eq, gt, inArray, isNull, lte, sql, type SQL } from 'drizzle-orm';
 import { betterAuth, type BetterAuthPlugin } from 'better-auth';
 import { createAuthMiddleware, APIError } from 'better-auth/api';
 import { drizzleAdapter } from 'better-auth/adapters/drizzle';
@@ -25,6 +18,7 @@ import * as schema from '@repo/db/schema';
 import rootPackage from '../../../package.json';
 import {
   getAuthSettings,
+  personalWorkspacesOn,
   admittedPastGate,
   registrationEmailAllowed,
   hasPendingInvite,
@@ -40,7 +34,16 @@ import { readAuthExtensions } from './extensions';
 import { trustedOrigins } from './origins';
 
 export { trustedOrigins };
-export { composeEmail, composeEmailDraft, emailLocale, savedLocaleOf, savedLocales } from './mail';
+export {
+  composeEmail,
+  composeEmailDraft,
+  emailLocale,
+  savedLocaleOf,
+  savedLocales,
+  instanceName,
+  setInstanceBrand,
+  type InstanceBrand,
+} from './mail';
 
 // Parent domain for a cross-subdomain session cookie (".example.com" from
 // "app.example.com"). Returns undefined for localhost, IPs, or apex domains, where
@@ -114,6 +117,11 @@ const apiHasPath = apiUrl.pathname !== '/';
 // writes __Secure-, so its automatic prefix is turned off and both prefixes are written
 // into the names here.
 const hostPrefixedCookies = baseURL.startsWith('https://') && !cookieDomain;
+
+// In production the session cookie is `Secure` on a plain HTTP origin too, where a browser
+// drops it everywhere but on localhost. The sign-in screens ask for HTTPS then.
+export const httpsRequired = hostPrefixedCookies || process.env.NODE_ENV === 'production';
+
 const SESSION_COOKIES = ['session_token', 'session_data', 'account_data', 'dont_remember'];
 
 // better-auth builds the links it hands to the mailers from the origin-only baseURL;
@@ -244,6 +252,28 @@ async function isClientConnected(userId: string, clientId: string): Promise<bool
     )
     .limit(1);
   return Boolean(refresh);
+}
+
+// better-auth refreshes without checking the session, so the new token would carry the `sid` of an
+// expired session, which verifyMcpAccessToken refuses. Deleting it, as better-auth does with an
+// expired session it reads, leaves the refresh token without a session, as signing out does.
+// The token is hashed the way better-auth stores it by default, a base64url SHA-256.
+async function deleteExpiredRefreshSession(refreshToken: string): Promise<void> {
+  const token = createHash('sha256').update(refreshToken).digest('base64url');
+  await db
+    .delete(schema.session)
+    .where(
+      and(
+        lte(schema.session.expiresAt, new Date()),
+        inArray(
+          schema.session.id,
+          db
+            .select({ id: schema.oauthRefreshToken.sessionId })
+            .from(schema.oauthRefreshToken)
+            .where(eq(schema.oauthRefreshToken.token, token)),
+        ),
+      ),
+    );
 }
 
 // An error better-auth cannot hand back to the page that started the flow lands here.
@@ -465,8 +495,8 @@ function randomSuffix(): string {
 // and nothing in the database.
 const settled = new Set<string>();
 
-// The personal workspace of an account that owns none, named after the person: the
-// instance owner's always, anyone else's while personal workspaces are on. Sign-up calls
+// The personal workspace of an account that owns none, named after the person: god's
+// always, anyone else's while personal workspaces are on (personalWorkspacesOn). Sign-up calls
 // it, and apps/api on every request, so an account made before personal workspaces, by
 // SCIM, or while they were off gets its own without signing in again. Nothing in the API
 // creates a workspace; an edition that lets a person own more mounts a route of its own.
@@ -482,7 +512,7 @@ export async function ensurePersonalWorkspace(account: {
 }): Promise<void> {
   const userId = account.id;
   if (settled.has(userId)) return;
-  if (account.role !== 'god' && !(await getAuthSettings()).personalWorkspaces) return;
+  if (account.role !== 'god' && !(await personalWorkspacesOn())) return;
   // Read before the transaction: inside it, a pool query can wait forever for a connection.
   const invited = await hasPendingInvite(account.email);
   await db.transaction(async (tx) => {
@@ -507,10 +537,12 @@ export async function ensurePersonalWorkspace(account: {
       .limit(1);
     if (owned || agent) return;
     const local = person.email.split('@')[0]!;
+    const stem = slugStem(local) || 'team';
     const workspaceId = await createWorkspace(
       tx,
       (person.name.trim() || local).slice(0, 60),
       userId,
+      await freeSlug(tx, stem),
     );
     const [inTeam] = await tx
       .select({ n: sql`1` })
@@ -518,35 +550,9 @@ export async function ensurePersonalWorkspace(account: {
       .where(eq(schema.teamMember.userId, userId))
       .limit(1);
     if (inTeam || invited) return;
-    const slug = await freeTeamSlug(tx, local);
-    await insertOwnedTeam(tx, workspaceId, local.slice(0, 60), userId, slug);
+    await insertOwnedTeam(tx, workspaceId, local.slice(0, 60), userId, await freeSlug(tx, stem));
   });
   settled.add(userId);
-}
-
-// The slug of a first team, made from the local part of an address the way the web app
-// suggests one from a name. One that is too short, reserved or taken gets a random
-// suffix, and the check repeats until the slug is free. The stem is cut to 36 characters
-// so a dash and the suffix fit in the 40 a slug may have.
-async function freeTeamSlug(executor: DbExecutor, local: string): Promise<string> {
-  const stem =
-    local
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/^[^a-z]+/, '')
-      .slice(0, 36)
-      .replace(/-+$/, '') || 'team';
-  const valid = new RegExp(TEAM_SLUG_PATTERN);
-  let candidate = stem;
-  for (let attempt = 0; attempt < 20; attempt += 1) {
-    const free =
-      valid.test(candidate) &&
-      !isReservedSlug(candidate) &&
-      (await executor.$count(schema.team, eq(schema.team.slug, candidate))) === 0;
-    if (free) break;
-    candidate = `${stem}-${randomSuffix()}`;
-  }
-  return candidate;
 }
 
 // A new account has already seen the release it signed up on, so the "what's new" screen
@@ -561,6 +567,36 @@ async function startOnRunningRelease(userId: string, headers?: Headers): Promise
       seenVersion: rootPackage.version,
     })
     .onConflictDoNothing();
+}
+
+// What happens to an account once its address may be used: at sign-up, or when it is confirmed
+// where the instance requires confirmation, by the link, a magic link, a provider or god.
+// apps/api sets it (autoJoin in the auth settings): the seat and lock checks it needs are the
+// api's. It runs once per account, marked by readyAt. A failure is logged and never fails the
+// sign-up.
+type AccountReadyHandler = (account: { id: string; email: string }) => Promise<void>;
+let onAccountReady: AccountReadyHandler = async () => {};
+
+export function setAccountReadyHandler(next: AccountReadyHandler): void {
+  onAccountReady = next;
+}
+
+export async function accountReady(account: { id: string; email: string }): Promise<void> {
+  const [first] = await db
+    .update(schema.user)
+    .set({ readyAt: new Date() })
+    .where(and(eq(schema.user.id, account.id), isNull(schema.user.readyAt)))
+    .returning({ id: schema.user.id });
+  if (!first) return;
+  try {
+    await onAccountReady(account);
+  } catch (err) {
+    console.error('[auth] account ready handler failed:', err);
+  }
+}
+
+async function addressUsable(account: { emailVerified: boolean }): Promise<boolean> {
+  return account.emailVerified || !(await getAuthSettings()).requireEmailVerification;
 }
 
 // After an account stops owning a workspace (it deleted or handed over its own), so the
@@ -613,6 +649,28 @@ const DAY_SEC = 24 * 60 * 60;
 export const API_KEY_DEFAULT_EXPIRES_IN_SEC = 90 * DAY_SEC;
 export const API_KEY_MAX_EXPIRES_IN_DAYS = 365;
 
+type LimitField = 'signInRateLimit' | 'emailRateLimit' | 'magicLinkRateLimit';
+
+const limitFrom =
+  (field: LimitField) => async (_request: Request, current: { window: number; max: number }) => ({
+    window: current.window,
+    max: (await getAuthSettings())[field],
+  });
+
+// The paths of better-auth's own rules for sign-in and for the endpoints that send mail.
+// The first matching key wins, so the magic link paths come before /sign-in/*. A `*` does
+// not cross a `/`: `/sign-in*` would miss `/sign-in/email`.
+export const authRateLimitRules = {
+  '/sign-in/magic-link*': limitFrom('magicLinkRateLimit'),
+  '/magic-link/verify*': limitFrom('magicLinkRateLimit'),
+  '/sign-in/*': limitFrom('signInRateLimit'),
+  '/sign-up/*': limitFrom('signInRateLimit'),
+  '/change-password*': limitFrom('signInRateLimit'),
+  '/change-email*': limitFrom('signInRateLimit'),
+  '/request-password-reset': limitFrom('emailRateLimit'),
+  '/send-verification-email': limitFrom('emailRateLimit'),
+};
+
 // Created on first use rather than on import, so a build's extendAuth (./extensions) takes
 // effect wherever a bundler puts its module, as long as it runs before the first request.
 function createAuth() {
@@ -621,6 +679,7 @@ function createAuth() {
     baseURL,
     secret: process.env.BETTER_AUTH_SECRET,
     onAPIError: { errorURL: oauthErrorURL },
+    rateLimit: { customRules: authRateLimitRules },
 
     database: drizzleAdapter(db, {
       provider: 'pg',
@@ -739,6 +798,13 @@ function createAuth() {
           input: false,
           returned: false,
         },
+        // When the account was set up once its address could be used (accountReady).
+        readyAt: {
+          type: 'date',
+          required: false,
+          input: false,
+          returned: false,
+        },
       },
     },
 
@@ -756,6 +822,14 @@ function createAuth() {
           throw new APIError('FORBIDDEN', {
             message: 'An API key cannot manage the account. Sign in to do this.',
           });
+        }
+
+        if (ctx.path === '/oauth2/token') {
+          const body = ctx.body as { grant_type?: string; refresh_token?: string } | undefined;
+          if (body?.grant_type === 'refresh_token' && body.refresh_token) {
+            await deleteExpiredRefreshSession(body.refresh_token);
+          }
+          return;
         }
 
         // Read here so the two sign-in endpoints, which also go through the
@@ -901,6 +975,14 @@ function createAuth() {
           after: async (user, ctx) => {
             await ensurePersonalWorkspace(user);
             await startOnRunningRelease(user.id, ctx?.headers);
+            if (await addressUsable(user)) await accountReady(user);
+          },
+        },
+        // Every confirmation of an address updates the account through here: the link, a magic
+        // link and a provider that vouches for it.
+        update: {
+          after: async (user) => {
+            if (await addressUsable(user)) await accountReady(user);
           },
         },
       },
@@ -939,11 +1021,7 @@ function createAuth() {
       // at creation, and can list (value hidden) or delete it. Adds the `apikey` table.
       // enableSessionForAPIKeys makes a request carrying an `x-api-key` header resolve
       // to the key owner's session, so getSession (and every planner guard built on it)
-      // accepts API keys without any change in apps/api. Rate limit: 100 requests per
-      // second per key (timeWindow is in milliseconds). The ceiling is set for the
-      // heaviest legitimate caller rather than a typical one: an internal AI agent runs
-      // on its own key and dispatches every tool call through a route, and a model that
-      // emits a batch of tool calls in one step turns them into a burst of requests.
+      // accepts API keys without any change in apps/api.
       apiKey({
         enableSessionForAPIKeys: true,
         // Brand prefix so a leaked key is identifiable by secret scanners and in logs.
@@ -956,11 +1034,10 @@ function createAuth() {
           defaultExpiresIn: API_KEY_DEFAULT_EXPIRES_IN_SEC,
           maxExpiresIn: API_KEY_MAX_EXPIRES_IN_DAYS,
         },
-        rateLimit: {
-          enabled: true,
-          timeWindow: 1000,
-          maxRequests: 100,
-        },
+        // The plugin's limiter restarts its window only after a pause longer than the
+        // window, and every getSession counts, so apps/api limits keys itself
+        // (shared/key-rate-limit.ts). Off here also skips the limits stored on old keys.
+        rateLimit: { enabled: false },
       }),
       // Sign-in by emailed link, offered alongside the password. Whether it is
       // available is an instance setting, so the plugin is always mounted and the
@@ -1012,6 +1089,9 @@ function createAuth() {
               allowUnauthenticatedClientRegistration: true,
               // Claude Code and Cursor send no application_type; "web" would refuse them.
               clientRegistrationDefaultApplicationType: 'infer',
+              // Also how long the consent page's signed request lives; the page's expired
+              // message (mcp.oauth.consent.expired) names 10 minutes.
+              codeExpiresIn: 600,
             }),
           ]
         : []),
@@ -1064,7 +1144,7 @@ function createAuth() {
         : {}),
       defaultCookieAttributes: {
         sameSite: 'lax',
-        secure: hostPrefixedCookies || process.env.NODE_ENV === 'production',
+        secure: httpsRequired,
       },
       ipAddress: {
         ipAddressHeaders: clientIpHeader ? [clientIpHeader] : undefined,
@@ -1077,9 +1157,17 @@ function createAuth() {
 let instance: ReturnType<typeof createAuth> | undefined;
 const instanceOf = () => (instance ??= createAuth());
 
+// The instance is built on first use. A copy of its keys, as the better-auth CLI makes of the
+// config it loads (auth:generate), reads the built instance too.
 export const auth = new Proxy({} as ReturnType<typeof createAuth>, {
   get: (_target, key) => Reflect.get(instanceOf(), key),
   has: (_target, key) => Reflect.has(instanceOf(), key),
+  ownKeys: () => Reflect.ownKeys(instanceOf()),
+  getOwnPropertyDescriptor: (_target, key) => {
+    const descriptor = Reflect.getOwnPropertyDescriptor(instanceOf(), key);
+    // A proxy may not report a property its empty target lacks as non-configurable.
+    return descriptor && { ...descriptor, configurable: true };
+  },
 });
 
 export type Auth = typeof auth;
@@ -1089,8 +1177,7 @@ export type Session = Auth['$Infer']['Session'];
 // it throw out of getSession instead of returning no session, which a caller can
 // only report as a 500. Such a request carries no session, so it is answered as
 // one, and a key that reached its expiry is refused like any other unauthenticated
-// request. A refusal for another reason, a rate-limited key among them, still
-// propagates: it is not the same answer.
+// request. A refusal for another reason still propagates: it is not the same answer.
 export async function getSessionFromHeaders(
   headers: Headers,
 ): Promise<Awaited<ReturnType<typeof auth.api.getSession>>> {
@@ -1137,12 +1224,16 @@ export {
   setWorkspaceScim,
   workspaceScim,
   workspacesWithOwnScim,
+  setPersonalWorkspaces,
+  personalWorkspacesAvailable,
+  personalWorkspacesOn,
   isAccountDeactivated,
   accountsManagedByScim,
 } from './instance';
 export type {
   RegistrationMode,
   AuthSettings,
+  AutoJoin,
   InstanceEmailDto,
   InstanceEmailPatch,
   EmailTemplateSettings,

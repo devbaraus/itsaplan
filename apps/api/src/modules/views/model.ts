@@ -1,4 +1,5 @@
 import { t } from 'elysia';
+import { orderedIdsField } from '#shared/reorder';
 
 export const viewParams = t.Object({ viewId: t.Numeric() });
 
@@ -10,7 +11,8 @@ export const createViewBody = t.Object({
   isPrivate: t.Optional(
     t.Boolean({
       description:
-        'Seen only by its creator, not even by the project owners. Any member of the project who can read its views may create one. Defaults to false.',
+        'Visible only to you, not even to project owners. Any ' +
+        'member who can read views can create one. Default false.',
     }),
   ),
 });
@@ -20,7 +22,7 @@ export const createViewBody = t.Object({
 export const updateViewBody = t.Partial(t.Omit(createViewBody, ['isPrivate']));
 
 export const reorderViewsBody = t.Object({
-  orderedIds: t.Array(t.Integer(), { minItems: 1 }),
+  orderedIds: orderedIdsField,
 });
 
 export const ViewResponse = t.Object({

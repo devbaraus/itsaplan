@@ -1,5 +1,38 @@
 import { describe, it, expect } from 'bun:test';
-import { HttpError, iso, num, pgErrorCode, rethrowDuplicate } from '../../lib';
+import {
+  errorAnswer,
+  HttpError,
+  iso,
+  num,
+  pgErrorCode,
+  rethrowDuplicate,
+  storable,
+} from '../../lib';
+
+describe('storable', () => {
+  it('replaces every NUL in strings and keys at any depth, and leaves the rest as it is', () => {
+    const value: unknown = {
+      type: 'TOOL_CALL_RESULT',
+      content: 'a\u0000b\u0000',
+      nested: [{ 'k\u0000': ['\u0000'] }, 7, true, null],
+    };
+    expect(storable(value)).toEqual({
+      type: 'TOOL_CALL_RESULT',
+      content: 'a\uFFFDb\uFFFD',
+      nested: [{ 'k\uFFFD': ['\uFFFD'] }, 7, true, null],
+    });
+    expect(storable('clean')).toBe('clean');
+    expect(storable(undefined)).toBeUndefined();
+  });
+
+  it('replaces half of a surrogate pair, and keeps a whole pair', () => {
+    const value: unknown = { text: 'a\ud800b\udc00', ['k\ud83d']: '😀' };
+    expect(storable(value)).toEqual({
+      text: 'a\uFFFDb\uFFFD',
+      'k\uFFFD': '😀',
+    });
+  });
+});
 
 describe('HttpError', () => {
   it('carries a status and message and is an Error', () => {
@@ -7,6 +40,28 @@ describe('HttpError', () => {
     expect(err).toBeInstanceOf(Error);
     expect(err.status).toBe(404);
     expect(err.message).toBe('not found');
+  });
+});
+
+describe('errorAnswer', () => {
+  const answer = (anyOf: object[]) =>
+    errorAnswer('VALIDATION', {
+      all: [
+        { summary: "Property 'mode' should be one of: 'string', 'boolean'", schema: { anyOf } },
+      ],
+    }).body.error;
+
+  it('names the values of a union of literals', () => {
+    const soft = { type: 'string', const: 'soft' };
+    expect(answer([{ anyOf: [soft, { type: 'number', const: 0 }] }, { type: 'null' }])).toBe(
+      `Property 'mode' should be one of: "soft", 0, null`,
+    );
+  });
+
+  it('keeps the text of a union that takes more than literals', () => {
+    expect(answer([{ type: 'string', const: 'all' }, { type: 'boolean' }])).toBe(
+      "Property 'mode' should be one of: 'string', 'boolean'",
+    );
   });
 });
 

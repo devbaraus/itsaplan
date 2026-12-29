@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import type { ProjectAgent } from '@/lib/api/endpoints/agents';
 import type { Column } from '@/lib/api/endpoints/columns';
 import type {
@@ -17,7 +17,8 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { delaySecFromMinutes } from '@/utils/runDelay';
-import { parseScheduleInput } from '../../utils/cronSchedule';
+import { nineOClock, parseScheduleInput } from '../../utils/cronSchedule';
+import { ownOrFirst } from '../../utils/schedulePicks';
 import { SettingsScheduleField } from './SettingsScheduleField';
 import { SettingsScheduleInput } from './SettingsScheduleInput';
 import { SettingsScheduleRunnerHint } from './SettingsScheduleRunnerHint';
@@ -26,8 +27,14 @@ import { SettingsScheduleTaskField } from './SettingsScheduleTaskField';
 import { SettingsScheduleTypeField } from './SettingsScheduleTypeField';
 import { useTranslations } from 'next-intl';
 
+// The dialog that creates or edits a schedule of a project. Under Home the page does not name the
+// project, so the header shows `scope`: for a new schedule, the project's picker.
+// When that project changes, what was written stays, and the agent and the column are the new
+// project's first until one of its own is picked. `notice` shows over the fields why it cannot be
+// saved yet, as when the project picked has no agent.
 export function SettingsScheduleDialog({
-  projectKey,
+  scope,
+  notice,
   agents,
   columns,
   initial,
@@ -35,7 +42,10 @@ export function SettingsScheduleDialog({
   onSave,
   onClose,
 }: {
+  // Read by the hosted build's dialog, which takes the same props.
   projectKey: string;
+  scope?: ReactNode;
+  notice?: ReactNode;
   agents: ProjectAgent[];
   columns: Column[];
   initial?: AgentSchedule;
@@ -46,12 +56,16 @@ export function SettingsScheduleDialog({
   const t = useTranslations('settings.schedules');
   const tCommon = useTranslations('common');
   const tAgents = useTranslations('teams.agents');
-  const [agentId, setAgentId] = useState(String(initial?.agentId ?? agents[0]?.id ?? ''));
+  const [pickedAgentId, setAgentId] = useState(String(initial?.agentId ?? ''));
   const [name, setName] = useState(initial?.name ?? '');
   const [type, setType] = useState<AgentScheduleType>(initial?.type ?? 'cron');
   const [prompt, setPrompt] = useState(initial?.prompt ?? '');
-  const [scheduleInput, setScheduleInput] = useState(initial?.cron ?? 'Every day at 9:00 AM');
-  const [columnId, setColumnId] = useState(String(initial?.columnId ?? columns[0]?.id ?? ''));
+  const [scheduleInput, setScheduleInput] = useState(
+    initial?.cron ?? `Every day at ${nineOClock()}`,
+  );
+  const [pickedColumnId, setColumnId] = useState(String(initial?.columnId ?? ''));
+  const agentId = ownOrFirst(pickedAgentId, agents, !!initial);
+  const columnId = ownOrFirst(pickedColumnId, columns, !!initial);
   const [delayMin, setDelayMin] = useState(String(Math.round((initial?.delaySec ?? 0) / 60)));
   const selectedAgent = agents.find((a) => String(a.id) === agentId) ?? null;
   const isCron = type === 'cron';
@@ -97,7 +111,7 @@ export function SettingsScheduleDialog({
     <Modal
       title={initial ? t('editTitle') : t('newTitle')}
       description={t('dialogDescription')}
-      scope={projectKey}
+      scope={scope}
       onClose={onClose}
       wide
     >
@@ -108,6 +122,7 @@ export function SettingsScheduleDialog({
           void submit();
         }}
       >
+        {notice}
         <div className="grid gap-4 sm:grid-cols-2">
           <SettingsScheduleField htmlFor="schedule-name" label={tCommon('name')}>
             <Input

@@ -1,7 +1,8 @@
 import { lookup } from 'node:dns/promises';
-import { request as httpRequest } from 'node:http';
+import { request as httpRequest, type IncomingMessage } from 'node:http';
 import { isIP, type LookupFunction } from 'node:net';
 import { request as httpsRequest } from 'node:https';
+import { Readable } from 'node:stream';
 
 // SSRF guards for server-side fetches of a user/agent-supplied URL. A URL that
 // resolves to a loopback, link-local, or private-range address could reach internal
@@ -13,6 +14,9 @@ import { request as httpsRequest } from 'node:https';
 // isAllowedHost below. It is empty by default.
 
 export class UrlNotAllowedError extends Error {}
+
+// A refusal of a private or local address, the one SSRF_ALLOWED_HOSTS can lift.
+export class PrivateAddressError extends UrlNotAllowedError {}
 
 // A response body larger than the caller's maxBytes.
 export class ResponseTooLargeError extends Error {}
@@ -118,8 +122,15 @@ function isNonPublicIp(ip: string): boolean {
   );
 }
 
+function isDevRelaxed(policy: UrlPolicy): boolean {
+  return (
+    !policy.publicOnly && process.env.NODE_ENV !== 'production' && process.env.NODE_ENV !== 'test'
+  );
+}
+
 // Validates the URL and resolves its hostname once. `pin` is the address the caller
-// must connect to; it is absent only when the host is already an IP literal.
+// must connect to; it is absent for a local name or a private IP literal the policy
+// lets through.
 async function vet(raw: string, policy: UrlPolicy = {}): Promise<{ url: URL; pin?: Pin }> {
   policy.signal?.throwIfAborted();
   let url: URL;
@@ -129,8 +140,7 @@ async function vet(raw: string, policy: UrlPolicy = {}): Promise<{ url: URL; pin
     throw new UrlNotAllowedError('url must be a valid URL');
   }
 
-  const devRelaxed =
-    !policy.publicOnly && process.env.NODE_ENV !== 'production' && process.env.NODE_ENV !== 'test';
+  const devRelaxed = isDevRelaxed(policy);
   if (
     url.protocol !== 'https:' &&
     !((devRelaxed || policy.publicOnly) && url.protocol === 'http:')
@@ -141,14 +151,20 @@ async function vet(raw: string, policy: UrlPolicy = {}): Promise<{ url: URL; pin
     throw new UrlNotAllowedError('url must not include credentials');
   }
 
-  const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  return { url, pin: await vetHost(url.hostname, policy) };
+}
+
+// Checks a hostname from a URL against the policy and resolves it once.
+async function vetHost(hostname: string, policy: UrlPolicy): Promise<Pin | undefined> {
+  const devRelaxed = isDevRelaxed(policy);
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, '');
   const allowed = !policy.publicOnly && isAllowedHost(host);
   const blockedIp = policy.publicOnly ? isNonPublicIp : isPrivateIp;
   if (isLocalHostname(host) || (isIP(host) && blockedIp(host))) {
     if (!devRelaxed && !allowed) {
-      throw new UrlNotAllowedError('url must not point to a private or local address');
+      throw new PrivateAddressError('url must not point to a private or local address');
     }
-    return { url };
+    return undefined;
   }
 
   let addrs: Pin[];
@@ -175,9 +191,9 @@ async function vet(raw: string, policy: UrlPolicy = {}): Promise<{ url: URL; pin
     if (abort) policy.signal?.removeEventListener('abort', abort);
   }
   if ((!addrs.length || addrs.some((a) => blockedIp(a.address))) && !devRelaxed && !allowed) {
-    throw new UrlNotAllowedError('url must not point to a private or local address');
+    throw new PrivateAddressError('url must not point to a private or local address');
   }
-  return { url, pin: addrs[0] };
+  return addrs[0];
 }
 
 // Validates a user/agent-supplied URL for a server-side fetch: http(s) only, and it
@@ -186,6 +202,24 @@ async function vet(raw: string, policy: UrlPolicy = {}): Promise<{ url: URL; pin
 // UrlNotAllowedError when the URL or its resolved addresses are refused.
 export async function assertPublicHttpUrl(raw: string, policy?: UrlPolicy): Promise<URL> {
   return (await vet(raw, policy)).url;
+}
+
+// The same check for a connection that is not HTTP, such as IMAP or SMTP to a server a
+// person entered. Returns the address to connect to, under the same rules and for the
+// same DNS-rebinding reason as pinnedFetch. The caller keeps the hostname to verify the
+// TLS certificate against. A value with a port, a path or credentials is refused.
+export async function resolvePublicHost(host: string): Promise<string> {
+  let url: URL;
+  try {
+    url = new URL(`https://${host.trim()}`);
+  } catch {
+    throw new UrlNotAllowedError('host must be a valid hostname');
+  }
+  if (url.port || url.username || url.password || url.pathname !== '/' || url.search || url.hash) {
+    throw new UrlNotAllowedError('host must be a hostname only');
+  }
+  const pin = await vetHost(url.hostname, {});
+  return pin?.address ?? url.hostname.replace(/^\[|\]$/g, '');
 }
 
 // node's http client sends no User-Agent of its own, and GitHub answers 403 with an
@@ -201,6 +235,9 @@ export interface PinnedRequestInit extends UrlPolicy {
   maxBytes?: number;
   // Keep a document prefix for metadata; binary downloads must reject oversized bodies.
   truncateBody?: boolean;
+  // Answer as soon as the headers arrive and leave the body to be read as it comes.
+  // maxBytes does not apply to it.
+  streamBody?: boolean;
 }
 
 // Validates the URL, then connects to the address that validation resolved instead of
@@ -222,6 +259,12 @@ export async function pinnedFetch(raw: string, init: PinnedRequestInit = {}): Pr
   }
 
   return new Promise<Response>((resolve, reject) => {
+    let answer: IncomingMessage | undefined;
+    // The answer first: a request destroyed alone ends it with an error of its own.
+    const stop = (error: Error) => {
+      answer?.destroy(error);
+      req.destroy(error);
+    };
     const req = send(
       url,
       {
@@ -237,17 +280,22 @@ export async function pinnedFetch(raw: string, init: PinnedRequestInit = {}): Pr
           : {}),
       },
       (res) => {
+        answer = res;
         const chunks: Buffer[] = [];
         let bytes = 0;
-        const complete = () => {
+        const respond = (body: Buffer<ArrayBuffer> | ReadableStream) => {
           const status = res.statusCode ?? 502;
           if (status < 200 || status > 599) {
-            reject(new Error('response has an invalid HTTP status'));
+            const error = new Error('response has an invalid HTTP status');
+            reject(error);
+            stop(error);
             return;
           }
           const empty = status === 204 || status === 205 || status === 304;
+          // Nobody gets this body to read, so a server still sending it would hold the connection.
+          if (empty && init.streamBody) res.destroy();
           resolve(
-            new Response(empty ? null : Buffer.concat(chunks), {
+            new Response(empty ? null : body, {
               status,
               headers: Object.entries(res.headers).flatMap(([k, v]) =>
                 v == null ? [] : [[k, Array.isArray(v) ? v.join(', ') : v] as [string, string]],
@@ -255,6 +303,11 @@ export async function pinnedFetch(raw: string, init: PinnedRequestInit = {}): Pr
             }),
           );
         };
+        if (init.streamBody) {
+          respond(Readable.toWeb(res) as unknown as ReadableStream);
+          return;
+        }
+        const complete = () => respond(Buffer.concat(chunks));
         res.on('data', (chunk: Buffer) => {
           if (init.maxBytes !== undefined && bytes + chunk.length > init.maxBytes) {
             if (init.truncateBody) {
@@ -264,9 +317,7 @@ export async function pinnedFetch(raw: string, init: PinnedRequestInit = {}): Pr
               req.destroy();
               return;
             }
-            const error = new ResponseTooLargeError('response exceeds the byte limit');
-            res.destroy(error);
-            req.destroy(error);
+            stop(new ResponseTooLargeError('response exceeds the byte limit'));
             return;
           }
           bytes += chunk.length;
@@ -276,13 +327,23 @@ export async function pinnedFetch(raw: string, init: PinnedRequestInit = {}): Pr
         res.on('end', complete);
       },
     );
-    req.on('error', reject);
-    const abort = () => req.destroy(new Error('request aborted'));
+    // A host whose every address refused fails as an AggregateError with no message, which
+    // callers show. It gets the message of its first refusal and keeps its code.
+    req.on('error', (error: Error & { errors?: Error[] }) => {
+      if (!error.message) error.message = error.errors?.[0]?.message ?? 'connection failed';
+      reject(error);
+    });
+    const abort = () => {
+      const { name } = init.signal?.reason ?? {};
+      const error = new Error(name === 'TimeoutError' ? 'request timed out' : 'request aborted');
+      if (name) error.name = name;
+      stop(error);
+    };
     init.signal?.addEventListener('abort', abort, { once: true });
     req.on('close', () => init.signal?.removeEventListener('abort', abort));
     if (init.signal?.aborted) abort();
     if (init.timeoutMs) {
-      req.setTimeout(init.timeoutMs, () => req.destroy(new Error('request timed out')));
+      req.setTimeout(init.timeoutMs, () => stop(new Error('request timed out')));
     }
     req.end(init.body);
   });

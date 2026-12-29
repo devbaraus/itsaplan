@@ -18,6 +18,7 @@ export function CollapsedColumn({
   group,
   count,
   wip,
+  showLimit,
   pinned,
   onExpand,
   onTogglePin,
@@ -27,8 +28,10 @@ export function CollapsedColumn({
   group: IssueGroup;
   count: number;
   // The column's WIP limit. It is null when the column has no limit. The strip is
-  // too narrow for the full `count / max`, so a full column only colours its count.
+  // too narrow for the full `count / max`, so a full column only colours its count,
+  // and only where the board shows limits (see BoardColumn).
   wip: WipState | null;
+  showLimit: boolean;
   pinned: boolean;
   onExpand: () => void;
   onTogglePin: () => void;
@@ -40,6 +43,7 @@ export function CollapsedColumn({
   const canCreateIssue = can('work_items', 'create') && group.assign != null && wipAllows(wip, 1);
   return (
     <div
+      data-board-drop-layer=""
       className={cn(
         'flex h-full w-10 shrink-0 flex-col items-center gap-2 rounded-md bg-kanban-column py-2',
         pinned && PINNED_COLUMN,
@@ -63,7 +67,10 @@ export function CollapsedColumn({
       <div className="flex flex-1 items-start gap-2 text-sm font-medium [writing-mode:vertical-rl]">
         <span className="text-foreground">{group.name}</span>
         <span
-          className={cn(wip?.full ? WIP_FULL_TEXT[wipFullColor(wip)] : 'text-muted-foreground')}
+          className={cn(
+            'text-xs font-normal',
+            showLimit && wip?.full ? WIP_FULL_TEXT[wipFullColor(wip)] : 'text-subtle-foreground',
+          )}
         >
           {count}
         </span>

@@ -1,5 +1,7 @@
 import { describe, it, expect, beforeEach } from 'bun:test';
-import { authedApi, type Api, createProject } from '#tests/helpers/app';
+import { db, issue } from '@repo/db';
+import { eq, sql } from 'drizzle-orm';
+import { apiKeyApi, authedApi, type Api, createProject } from '#tests/helpers/app';
 import { signUpTestUser } from '#tests/helpers/auth';
 import { resetDb } from '#tests/helpers/db';
 import { createAgent } from '#tests/helpers/agents';
@@ -82,6 +84,26 @@ describe('issues', () => {
       expect(list.map((i) => i.id)).toContain(created.data!.id);
     });
 
+    it.each(['member', 'agent'] as const)(
+      'records the %s who created the issue as its creator',
+      async (author) => {
+        const { asOwner, ownerUserId, columnId } = await setupProject();
+        const bot = await createAgent(asOwner, 'MKT', {
+          name: 'Bot',
+          username: 'bot',
+          kind: 'external',
+        });
+        const { client, userId } =
+          author === 'agent'
+            ? { client: apiKeyApi(bot.data!.apiKey!), userId: bot.data!.agent.userId }
+            : { client: asOwner, userId: ownerUserId };
+
+        const created = await createIssue(client, columnId);
+        expect(created.status).toBe(201);
+        expect(created.data?.createdByUserId).toBe(userId);
+      },
+    );
+
     it('returns the linked initiative expanded to id, title and status', async () => {
       const { asOwner, columnId } = await setupProject();
       const initiative = (
@@ -129,6 +151,22 @@ describe('issues', () => {
       expect(fits.status).toBe(201);
       const over = await createIssue(asOwner, columnId, { description: 'x'.repeat(50_001) });
       expect(over.status).toBe(400);
+    });
+
+    it('accepts each valid priority and rejects non-enum strings', async () => {
+      const { asOwner, columnId } = await setupProject();
+      for (const p of ['urgent', 'high', 'medium', 'low'] as const) {
+        const res = await createIssue(asOwner, columnId, { priority: p });
+        expect(res.status).toBe(201);
+        expect(res.data).toMatchObject({ priority: p });
+      }
+      for (const bad of ['Urgent', 'URGENT', 'critical', 'none', '']) {
+        const res = await createIssue(asOwner, columnId, { priority: bad as never });
+        expect(res.status).toBe(400);
+        expect(res.error!.value).toEqual({
+          error: `Property 'priority' should be one of: "urgent", "high", "medium", "low", null`,
+        } as never);
+      }
     });
 
     it('hands out an increasing per-project sequence number', async () => {
@@ -310,6 +348,50 @@ describe('issues', () => {
       expect(res.status).toBe(400);
     });
 
+    it('rejects an impossible dueDate such as February 30', async () => {
+      const { asOwner, columnId } = await setupProject();
+      const res = await asOwner
+        .projects({ projectKey: 'MKT' })
+        .issues.post({ columnId, title: 'Dated', dueDate: '2027-02-30' });
+      expect(res.status).toBe(400);
+    });
+
+    it('rejects an impossible startDate such as November 31', async () => {
+      const { asOwner, columnId } = await setupProject();
+      const res = await asOwner
+        .projects({ projectKey: 'MKT' })
+        .issues.post({ columnId, title: 'Dated', startDate: '2026-11-31' });
+      expect(res.status).toBe(400);
+    });
+
+    it('rejects an impossible dueDate on update', async () => {
+      const { asOwner, columnId } = await setupProject();
+      const issue = (await createIssue(asOwner, columnId)).data!;
+      const res = await asOwner.issues({ issueId: issue.id }).patch({ dueDate: '2027-02-30' });
+      expect(res.status).toBe(400);
+    });
+
+    it('takes February 29 only in a leap year, and no year 0', async () => {
+      const { asOwner, columnId } = await setupProject();
+      const statusOf = async (dueDate: string) =>
+        (await createIssue(asOwner, columnId, { dueDate })).status;
+      for (const day of ['2024-02-29', '2000-02-29']) expect(await statusOf(day)).toBe(201);
+      for (const day of ['2027-02-29', '1900-02-29', '0000-01-01'])
+        expect(await statusOf(day)).toBe(400);
+    });
+
+    it('rejects an impossible day in the due filters of both lists', async () => {
+      const { asOwner } = await setupProject();
+      const inProject = asOwner.projects({ projectKey: 'MKT' }).issues;
+      for (const query of [{ dueFrom: '2026-11-31' }, { dueTo: '2027-02-30' }]) {
+        const error = `${Object.keys(query)[0]} is not a valid YYYY-MM-DD date`;
+        for (const res of [await inProject.get({ query }), await asOwner.issues.get({ query })]) {
+          expect(res.status).toBe(400);
+          expect(res.error!.value).toEqual({ error } as never);
+        }
+      }
+    });
+
     it('rejects a due date before the start date on create', async () => {
       const { asOwner, columnId } = await setupProject();
       const res = await createIssue(asOwner, columnId, {
@@ -362,6 +444,24 @@ describe('issues', () => {
       const edit = asOwner.issues({ issueId: issue.id });
       expect((await edit.patch({ description: 'x'.repeat(50_000) })).status).toBe(200);
       expect((await edit.patch({ description: 'x'.repeat(50_001) })).status).toBe(400);
+    });
+
+    it('only inserts uploaded files if the description is still the one created', async () => {
+      const { asOwner, columnId } = await setupProject();
+      const issue = (await createIssue(asOwner, columnId)).data!;
+      const edit = asOwner.issues({ issueId: issue.id });
+      const upload = { description: '![a](/media/a)', onlyIfDescription: '' };
+      const inserted = await edit.patch(upload);
+      expect(inserted.status).toBe(200);
+      expect(inserted.data!.description).toBe(upload.description);
+
+      await edit.patch({ description: 'Edited while uploading' });
+      const late = await edit.patch(upload);
+      expect(late.status).toBe(200);
+      expect(late.data!.description).toBe('Edited while uploading');
+      expect((await edit.get()).data!.description).toBe('Edited while uploading');
+      expect((await edit.patch({ ...upload, labelIds: [] })).status).toBe(400);
+      expect((await edit.patch({ ...upload, title: 'Mixed' })).status).toBe(400);
     });
 
     it('moves the issue to another column', async () => {
@@ -461,6 +561,18 @@ describe('issues', () => {
       expect(res.status).toBe(400);
     });
 
+    it('rejects an invalid priority and accepts the four canonical values', async () => {
+      const { asOwner, columnId } = await setupProject();
+      const issue = (await createIssue(asOwner, columnId)).data!;
+      for (const bad of ['Urgent', 'URGENT', 'critical']) {
+        const res = await asOwner.issues({ issueId: issue.id }).patch({ priority: bad as never });
+        expect(res.status).toBe(400);
+      }
+      const ok = await asOwner.issues({ issueId: issue.id }).patch({ priority: 'medium' });
+      expect(ok.status).toBe(200);
+      expect(ok.data).toMatchObject({ priority: 'medium' });
+    });
+
     it('rejects a non-numeric issue id', async () => {
       const { asOwner } = await setupProject();
       const res = await asOwner
@@ -514,6 +626,18 @@ describe('issues', () => {
       expect(
         (await asOwner.issues({ issueId: issue.id }).patch({ estimateMinutes: -30 })).status,
       ).toBe(400);
+    });
+
+    it('takes estimates up to 100 points and 1,000 hours', async () => {
+      const { asOwner, columnId } = await setupProject();
+      const points = 100;
+      const minutes = 1000 * 60;
+      const create = (estimate: { estimatePoints?: number; estimateMinutes?: number }) =>
+        createIssue(asOwner, columnId, estimate).then((res) => res.status);
+
+      expect(await create({ estimatePoints: points, estimateMinutes: minutes })).toBe(201);
+      expect(await create({ estimatePoints: points + 1 })).toBe(400);
+      expect(await create({ estimateMinutes: minutes + 1 })).toBe(400);
     });
 
     it('rejects a time estimate that is not a whole number of minutes', async () => {
@@ -1086,6 +1210,17 @@ describe('issues', () => {
       expect(res.data?.issues[0]).toMatchObject({ title: 'Task' });
     });
 
+    it('leaves the description out of each issue', async () => {
+      const { asOwner, columnId } = await setupProject();
+      const created = await createIssue(asOwner, columnId, { description: 'Steps to reproduce' });
+
+      const [issue] = await issuesOf(asOwner);
+      expect(issue).toMatchObject({ id: created.data!.id, title: 'Task' });
+      expect(issue).not.toHaveProperty('description');
+      const full = await asOwner.issues({ issueId: created.data!.id }).get();
+      expect(full.data?.description).toBe('Steps to reproduce');
+    });
+
     it('denies a non-member with 403', async () => {
       await setupProject();
       const outsider = authedApi((await signUpTestUser()).cookie);
@@ -1100,6 +1235,58 @@ describe('issues', () => {
     function search(client: Api, query: Record<string, string | number>, projectKey = 'MKT') {
       return client.projects({ projectKey }).issues.search.get({ query });
     }
+
+    it('refuses a value of allProjects other than true or false', async () => {
+      const { asOwner } = await setupProject();
+      expect((await search(asOwner, { q: 'x', allProjects: 'false' })).status).toBe(200);
+      expect((await search(asOwner, { q: 'x', allProjects: 'yes' })).status).toBe(400);
+    });
+
+    it('searches a number no issue can have, and a NUL, as text', async () => {
+      const { asOwner, columnId } = await setupProject();
+      await createIssue(asOwner, columnId, { title: 'Ticket 99999999999' });
+
+      const number = await search(asOwner, { q: '99999999999' });
+      expect(number.data!.map((i) => i.title)).toEqual(['Ticket 99999999999']);
+      expect((await search(asOwner, { q: 'MKT-99999999999' })).data).toEqual([]);
+      expect((await search(asOwner, { q: 'a\u0000b' })).data).toEqual([]);
+    });
+
+    it('reads regex characters in a query as text', async () => {
+      const { asOwner, columnId } = await setupProject();
+      const hit = (await createIssue(asOwner, columnId, { title: 'C++ build' })).data!;
+      await createIssue(asOwner, columnId, { title: 'Plain' });
+
+      expect((await search(asOwner, { q: 'c++' })).data!.map((i) => i.id)).toEqual([hit.id]);
+      expect((await search(asOwner, { q: '.*' })).data).toEqual([]);
+      expect((await search(asOwner, { q: '(a|p)' })).data).toEqual([]);
+    });
+
+    it('reads the first ten words of a query', async () => {
+      const { asOwner, columnId } = await setupProject();
+      const ten = 'one two three four five six seven eight nine ten';
+      const hit = (await createIssue(asOwner, columnId, { title: ten })).data!;
+      await createIssue(asOwner, columnId, { title: 'Eleven' });
+
+      const res = await search(asOwner, { q: `${ten} eleven` });
+      expect(res.data!.map((i) => i.id)).toEqual([hit.id]);
+    });
+
+    it('takes a fractional limit as a whole number', async () => {
+      const { asOwner, columnId } = await setupProject();
+      await createIssue(asOwner, columnId, { title: 'Zephyr one' });
+      await createIssue(asOwner, columnId, { title: 'Zephyr two' });
+
+      const res = await search(asOwner, { q: 'zephyr', limit: 1.5 });
+      expect(res.status).toBe(200);
+      expect(res.data).toHaveLength(1);
+    });
+
+    it('refuses a query longer than 200 characters', async () => {
+      const { asOwner } = await setupProject();
+      expect((await search(asOwner, { q: 'a'.repeat(200) })).status).toBe(200);
+      expect((await search(asOwner, { q: 'a'.repeat(201) })).status).toBe(400);
+    });
 
     it('returns the estimate in points', async () => {
       const { asOwner, columnId } = await setupProject();
@@ -1132,6 +1319,178 @@ describe('issues', () => {
 
       const res = await search(asOwner, { q: 'quokka' });
       expect(res.data!.map((i) => i.id)).toEqual([hit.id]);
+    });
+
+    it.each([
+      ['zephyr launch', true],
+      ['launch zephyr', true],
+      ['ZEPHYR  -  LAUNCH', true],
+      ['zephyr quokka', true],
+    ] as const)('matches every word of "%s" on its own: %p', async (q, matches) => {
+      const { asOwner, columnId } = await setupProject();
+      const hit = (
+        await createIssue(asOwner, columnId, {
+          title: 'Zephyr - launch',
+          description: 'mentions a quokka',
+        })
+      ).data!;
+
+      const res = await search(asOwner, { q });
+      expect(res.data!.map((i) => i.id)).toEqual(matches ? [hit.id] : []);
+    });
+
+    it('takes only the issues with every word while there are some', async () => {
+      const { asOwner, columnId } = await setupProject();
+      const every = (await createIssue(asOwner, columnId, { title: 'Zephyr launch' })).data!;
+      await createIssue(asOwner, columnId, { title: 'Zephyr rollout' });
+
+      const res = await search(asOwner, { q: 'zephyr launch' });
+      expect(res.data!.map((i) => i.id)).toEqual([every.id]);
+    });
+
+    it('falls back to issues with some words, more words and title words first', async () => {
+      const { asOwner, columnId } = await setupProject();
+      const two = (await createIssue(asOwner, columnId, { title: 'Zephyr launch' })).data!;
+      const titleAndBody = (
+        await createIssue(asOwner, columnId, { title: 'Zephyr', description: 'a launch' })
+      ).data!;
+      const title = (await createIssue(asOwner, columnId, { title: 'Launch' })).data!;
+      const body = (
+        await createIssue(asOwner, columnId, { title: 'Plain', description: 'the zephyr' })
+      ).data!;
+      await createIssue(asOwner, columnId, { title: 'Unrelated' });
+
+      const res = await search(asOwner, { q: 'zephyr launch quokka' });
+      expect(res.data!.map((i) => i.id)).toEqual([two.id, titleAndBody.id, title.id, body.id]);
+    });
+
+    it('ranks title hits above a more recently updated description hit', async () => {
+      const { asOwner, columnId } = await setupProject();
+      const title = (await createIssue(asOwner, columnId, { title: 'Zephyr - launch' })).data!;
+      const description = (
+        await createIssue(asOwner, columnId, {
+          title: 'Plain',
+          description: 'the zephyr launch notes',
+        })
+      ).data!;
+
+      const res = await search(asOwner, { q: 'zephyr launch' });
+      expect(res.data!.map((i) => i.id)).toEqual([title.id, description.id]);
+    });
+
+    it('ranks the exact title, then a title that starts with the query, then the rest', async () => {
+      const { asOwner, columnId } = await setupProject();
+      const exact = (await createIssue(asOwner, columnId, { title: 'Zephyr launch' })).data!;
+      const prefix = (await createIssue(asOwner, columnId, { title: 'Zephyr launch plan' })).data!;
+      const words = (await createIssue(asOwner, columnId, { title: 'Launch the zephyr' })).data!;
+
+      const res = await search(asOwner, { q: 'zephyr launch' });
+      expect(res.data!.map((i) => i.id)).toEqual([exact.id, prefix.id, words.id]);
+    });
+
+    it('ranks open issues above closed ones and archived ones last', async () => {
+      const { asOwner, columnId } = await setupProject();
+      const columns = (await asOwner.projects({ projectKey: 'MKT' }).get()).data!.columns;
+      const done = columns.find((c) => c.stateType === 'completed')!;
+      const open = (await createIssue(asOwner, columnId, { title: 'Zephyr a' })).data!;
+      const closed = (await createIssue(asOwner, done.id, { title: 'Zephyr b' })).data!;
+      const archived = (await createIssue(asOwner, columnId, { title: 'Zephyr c' })).data!;
+      await asOwner.issues({ issueId: archived.id }).archive.post();
+
+      const res = await search(asOwner, { q: 'zephyr' });
+      expect(res.data!.map((i) => i.id)).toEqual([open.id, closed.id, archived.id]);
+    });
+
+    it('matches a title word typed with a typo, from four letters', async () => {
+      const { asOwner, columnId } = await setupProject();
+      const hit = (
+        await createIssue(asOwner, columnId, {
+          title: 'Deploy to staging',
+          description: 'Run the pipeline',
+        })
+      ).data!;
+      const runner = (await createIssue(asOwner, columnId, { title: 'Runner limits' })).data!;
+      await createIssue(asOwner, columnId, { title: 'App settings' });
+      await createIssue(asOwner, columnId, { title: 'Runs of the run' });
+
+      const typo = await search(asOwner, { q: 'deplyo' });
+      expect(typo.data!.map((i) => i.id)).toEqual([hit.id]);
+      expect(typo.data![0]!.snippet).toBeNull();
+      expect((await search(asOwner, { q: 'runer' })).data!.map((i) => i.id)).toEqual([runner.id]);
+      expect((await search(asOwner, { q: 'apq' })).data).toEqual([]);
+    });
+
+    it('takes a typo only where its first letters start a title word', async () => {
+      const { asOwner, columnId } = await setupProject();
+      await createIssue(asOwner, columnId, { title: 'Deployment method' });
+      const hit = (await createIssue(asOwner, columnId, { title: 'Quokka facts' })).data!;
+
+      const res = await search(asOwner, { q: 'ment quokka' });
+      expect(res.data!.map((i) => i.id)).toEqual([hit.id]);
+    });
+
+    it('matches a comment and quotes it', async () => {
+      const { asOwner, columnId } = await setupProject();
+      const hit = (await createIssue(asOwner, columnId, { title: 'Plain' })).data!;
+      await asOwner
+        .issues({ issueId: hit.id })
+        .comments.post({ body: 'The **quokka** escaped [again](https://example.com)' });
+
+      const res = await search(asOwner, { q: 'quokka' });
+      expect(res.data!.map((i) => i.id)).toEqual([hit.id]);
+      expect(res.data![0]!.snippet).toBe('The quokka escaped again');
+    });
+
+    it('quotes the text around a word the title lacks, and nothing when it lacks none found', async () => {
+      const { asOwner, columnId } = await setupProject();
+      const description = `${'zephyr '.repeat(10)}the quokka facts`;
+      const hit = (await createIssue(asOwner, columnId, { title: 'Zephyr', description })).data!;
+
+      const quoted = await search(asOwner, { q: 'zephyr quokka' });
+      expect(quoted.data!.map((i) => [i.id, i.snippet])).toEqual([
+        [hit.id, '…zephyr zephyr zephyr the quokka facts'],
+      ]);
+      const titleOnly = await search(asOwner, { q: 'zephyr launch' });
+      expect(titleOnly.data!.map((i) => [i.id, i.snippet])).toEqual([[hit.id, null]]);
+    });
+
+    it('quotes the text that holds every word before one that holds some', async () => {
+      const { asOwner, columnId } = await setupProject();
+      const hit = (
+        await createIssue(asOwner, columnId, { title: 'Plain', description: 'error 413' })
+      ).data!;
+      await asOwner.issues({ issueId: hit.id }).comments.post({ body: 'Quokka upload: error 413' });
+
+      const res = await search(asOwner, { q: 'quokka 413' });
+      expect(res.data!.map((i) => [i.id, i.snippet])).toEqual([
+        [hit.id, 'Quokka upload: error 413'],
+      ]);
+    });
+
+    it('quotes the description around the match, and nothing for a title hit', async () => {
+      const { asOwner, columnId } = await setupProject();
+      const description = `${'lead '.repeat(20)}the quokka notes`;
+      const body = (await createIssue(asOwner, columnId, { title: 'Plain', description })).data!;
+      const title = (await createIssue(asOwner, columnId, { title: 'Quokka' })).data!;
+
+      const res = await search(asOwner, { q: 'quokka' });
+      expect(res.data!.map((i) => [i.id, i.snippet])).toEqual([
+        [title.id, null],
+        [body.id, '…lead lead lead lead lead the quokka notes'],
+      ]);
+    });
+
+    it('carries the column and the assignee', async () => {
+      const { asOwner, ownerUserId, columnId } = await setupProject();
+      const columns = (await asOwner.projects({ projectKey: 'MKT' }).get()).data!.columns;
+      const column = columns.find((c) => c.id === columnId)!;
+      await createIssue(asOwner, columnId, { title: 'Zephyr', assigneeUserId: ownerUserId });
+
+      const res = await search(asOwner, { q: 'zephyr' });
+      expect(res.data![0]).toMatchObject({
+        column: { name: column.name, stateType: column.stateType, color: column.color },
+        assignee: { name: expect.any(String), image: null },
+      });
     });
 
     it('always includes archived issues, flagged as archived', async () => {
@@ -1246,6 +1605,146 @@ describe('issues', () => {
       return client.projects({ projectKey }).issues.get({ query });
     }
 
+    it('pages a filtered array with startingAfter and returns an empty final page', async () => {
+      const { asOwner, columnId, columnIds } = await setupProject();
+      const first = (await createIssue(asOwner, columnId)).data!;
+      await createIssue(asOwner, columnIds[1]);
+      const last = (await createIssue(asOwner, columnId)).data!;
+      const query = { columnId, sort: 'position', limit: 1 };
+
+      const page1 = await list(asOwner, query);
+      expect(page1.status).toBe(200);
+      expect(page1.data!.map((i) => i.id)).toEqual([first.id]);
+      const fromZero = await list(asOwner, { ...query, startingAfter: 0 });
+      expect(fromZero.status).toBe(200);
+      expect(fromZero.data).toEqual(page1.data);
+      const page2 = await list(asOwner, { ...query, startingAfter: page1.data![0].id });
+      expect(page2.status).toBe(200);
+      expect(page2.data!.map((i) => i.id)).toEqual([last.id]);
+      const end = await list(asOwner, { ...query, startingAfter: page2.data![0].id });
+      expect(end.status).toBe(200);
+      expect(end.data).toEqual([]);
+    });
+
+    it('rejects invalid startingAfter ids', async () => {
+      const { asOwner } = await setupProject();
+      for (const startingAfter of ['abc', '', 'null', -1, 1.5, 2_147_483_648]) {
+        expect((await list(asOwner, { startingAfter })).status).toBe(400);
+      }
+    });
+
+    it('rejects missing or ineligible startingAfter anchors with the same error', async () => {
+      const { asOwner, columnId } = await setupProject();
+      const filtered = (await createIssue(asOwner, columnId)).data!;
+      const archived = (await createIssue(asOwner, columnId)).data!;
+      const deleted = (await createIssue(asOwner, columnId)).data!;
+      expect((await asOwner.issues({ issueId: archived.id }).archive.post()).status).toBe(200);
+      expect((await asOwner.issues({ issueId: deleted.id }).delete()).status).toBe(204);
+      const outsider = authedApi((await signUpTestUser()).cookie);
+      await createProject(outsider, { key: 'OPS', name: 'Operations' });
+      const ops = outsider.projects({ projectKey: 'OPS' });
+      const foreign = (
+        await ops.issues.post({ columnId: (await ops.get()).data!.columns[0].id, title: 'Private' })
+      ).data!;
+      const label = (await asOwner.projects({ projectKey: 'MKT' }).labels.post({ name: 'keep' }))
+        .data!;
+      const queries: Record<string, string | number>[] = [
+        { startingAfter: 2_147_483_647 },
+        { startingAfter: deleted.id },
+        { startingAfter: foreign.id },
+        { startingAfter: archived.id },
+        { startingAfter: filtered.id, labelIds: String(label.id) },
+      ];
+      for (const query of queries) {
+        const res = await list(asOwner, query);
+        expect(res.status).toBe(400);
+        expect(res.error?.value).toEqual({ error: 'Invalid startingAfter issue ID' });
+      }
+    });
+
+    async function expectIssuePages(client: Api, query: Record<string, string>, ids: number[]) {
+      const pageQuery: Record<string, string | number> = { ...query, limit: 1 };
+      for (const id of ids) {
+        const res = await list(client, pageQuery);
+        expect(res.status).toBe(200);
+        expect(res.data!.map((i) => i.id)).toEqual([id]);
+        pageQuery.startingAfter = res.data![0].id;
+      }
+      const end = await list(client, pageQuery);
+      expect(end.status).toBe(200);
+      expect(end.data).toEqual([]);
+    }
+
+    it('keeps startingAfter in timestamp order down to PostgreSQL microseconds', async () => {
+      const { asOwner, columnId } = await setupProject();
+      // The API dates cannot set sub-millisecond times or force a tie.
+      const ids = [];
+      for (const micros of ['000003', '000002', '000001', '000003']) {
+        const { id } = (await createIssue(asOwner, columnId)).data!;
+        const time = sql`${`2026-03-05T00:00:00.${micros}Z`}::timestamptz`;
+        await db.update(issue).set({ createdAt: time, updatedAt: time }).where(eq(issue.id, id));
+        ids.push(id);
+      }
+      const [a, b, c, d] = ids;
+      await expectIssuePages(asOwner, {}, [d, a, b, c]);
+      await expectIssuePages(asOwner, { sort: 'updated' }, [c, b, a, d]);
+      await expectIssuePages(asOwner, { sort: 'created', dir: 'desc' }, [d, a, b, c]);
+    });
+
+    it('pages startingAfter through equal and null due dates and priority ranks in both directions', async () => {
+      const { asOwner, columnId } = await setupProject();
+      const make = async (patch?: Record<string, unknown>) =>
+        (await createIssue(asOwner, columnId, patch)).data!.id;
+      const late = await make({ dueDate: '2026-03-10', priority: 'urgent' });
+      const unset = await make();
+      const early = await make({ dueDate: '2026-03-05', priority: 'low' });
+      const tie = await make({ dueDate: '2026-03-05', priority: 'low' });
+      const lastUnset = await make();
+      await expectIssuePages(asOwner, { sort: 'dueDate' }, [early, tie, late, unset, lastUnset]);
+      await expectIssuePages(asOwner, { sort: 'dueDate', dir: 'desc' }, [
+        late,
+        tie,
+        early,
+        lastUnset,
+        unset,
+      ]);
+      await expectIssuePages(asOwner, { sort: 'priority' }, [late, early, tie, unset, lastUnset]);
+      await expectIssuePages(asOwner, { sort: 'priority', dir: 'desc' }, [
+        tie,
+        early,
+        late,
+        lastUnset,
+        unset,
+      ]);
+    });
+
+    it('pages startingAfter beyond 500 tied rows with archived issues included', async () => {
+      const { asOwner, columnId } = await setupProject();
+      const projectId = (await asOwner.projects({ projectKey: 'MKT' }).get()).data!.project.id;
+      // A bulk insert gives every created_at the same value without 502 API writes.
+      await db.execute(sql`
+        insert into "issue" (project_id, sequence_number, column_id, title, archived_at)
+        select ${projectId}, n, ${columnId}, 'Tied', case when n % 2 = 0 then now() end
+        from generate_series(1, 502) n
+      `);
+      const filters = { sort: 'created', includeArchived: 'true' };
+      const defaultPage = await list(asOwner, filters);
+      expect(defaultPage.status).toBe(200);
+      expect(defaultPage.data).toHaveLength(50);
+      const query = { ...filters, limit: 501 };
+      const first = await list(asOwner, query);
+      expect(first.status).toBe(200);
+      expect(first.data).toHaveLength(500);
+      expect(first.data![499].archived).toBe(true);
+      const next = await list(asOwner, { ...query, startingAfter: first.data![499].id });
+      expect(next.status).toBe(200);
+      expect(next.data).toHaveLength(2);
+      const rows = [...first.data!, ...next.data!];
+      const ids = rows.map((i) => i.id);
+      expect(ids).toEqual([...new Set(ids)].sort((a, b) => a - b));
+      expect(rows.filter((i) => i.archived)).toHaveLength(251);
+    });
+
     it('lists active issues by default and excludes archived', async () => {
       const { asOwner, columnId } = await setupProject();
       const active = (await createIssue(asOwner, columnId, { title: 'Active' })).data!;
@@ -1267,6 +1766,18 @@ describe('issues', () => {
       const res = await list(asOwner, { includeArchived: 'true' });
       expect(res.data!.map((i) => i.id)).toContain(gone.id);
       expect(res.data!.find((i) => i.id === gone.id)?.archived).toBe(true);
+    });
+
+    it('lists only the given ids', async () => {
+      const { asOwner, columnId } = await setupProject();
+      const a = (await createIssue(asOwner, columnId, { title: 'A' })).data!;
+      const b = (await createIssue(asOwner, columnId, { title: 'B' })).data!;
+      await createIssue(asOwner, columnId, { title: 'C' });
+
+      const res = await list(asOwner, { ids: `${a.id},${b.id},1.5,-1,99999999999,abc` });
+      expect(res.data!.map((i) => i.id).sort()).toEqual([a.id, b.id].sort());
+      // A list with no id left means "any", as an empty filter does.
+      expect((await list(asOwner, { ids: 'abc' })).data).toHaveLength(3);
     });
 
     it('filters by column id', async () => {
@@ -1382,9 +1893,20 @@ describe('issues', () => {
         typeId: 0,
         initiativeId: 0,
         priority: '',
+        dueFrom: '',
+        dueTo: '',
       });
       expect(res.status).toBe(200);
       expect(res.data!.map((i) => i.id)).toContain(one.id);
+    });
+
+    it('refuses an unknown priority filter and names the known ones', async () => {
+      const { asOwner } = await setupProject();
+      const res = await list(asOwner, { priority: 'Urgent' as never });
+      expect(res.status).toBe(400);
+      expect(res.error!.value).toEqual({
+        error: "Expected string to match '^(urgent|high|medium|low)?$'",
+      } as never);
     });
 
     it('returns the dates, with completedAt set once the issue is completed', async () => {
@@ -1468,6 +1990,75 @@ describe('issues', () => {
     it('rejects a time filter that does not parse', async () => {
       const { asOwner } = await setupProject();
       expect((await list(asOwner, { updatedFrom: 'last week' })).status).toBe(400);
+    });
+
+    describe('sort', () => {
+      const ids = async (client: Api, query: Record<string, string | number>) =>
+        (await list(client, query)).data!.map((i) => i.id);
+
+      it('orders a column by position the way the board does, with each position', async () => {
+        const { asOwner, columnId, columnIds } = await setupProject();
+        const first = (await createIssue(asOwner, columnId, { title: 'First' })).data!;
+        const second = (await createIssue(asOwner, columnId, { title: 'Second' })).data!;
+        const third = (await createIssue(asOwner, columnId, { title: 'Third' })).data!;
+        await asOwner.issues({ issueId: third.id }).patch({ position: first.position + 1 });
+        // A move between columns keeps the position, so this card ties with the first one.
+        const moved = (await createIssue(asOwner, columnIds[1], { title: 'Moved' })).data!;
+        await asOwner.issues({ issueId: moved.id }).patch({ columnId });
+
+        const board = (await issuesOf(asOwner)).filter((i) => i.columnId === columnId);
+        const res = await list(asOwner, { columnId, sort: 'position' });
+        expect(res.data!.map((i) => i.id)).toEqual(board.map((i) => i.id));
+        expect(res.data!.map((i) => i.id)).toEqual([first.id, moved.id, third.id, second.id]);
+        expect(res.data![1]!.position).toBe(first.position);
+        expect(res.data![2]!.position).toBe(first.position + 1);
+        expect(await ids(asOwner, { columnId, sort: 'position', dir: 'desc' })).toEqual([
+          second.id,
+          third.id,
+          moved.id,
+          first.id,
+        ]);
+      });
+
+      it('puts issues without a due date or a priority last in both directions', async () => {
+        const { asOwner, columnId } = await setupProject();
+        const late = (await createIssue(asOwner, columnId, { dueDate: '2026-03-10' })).data!;
+        const early = (await createIssue(asOwner, columnId, { dueDate: '2026-03-05' })).data!;
+        const unset = (await createIssue(asOwner, columnId)).data!;
+        await asOwner.issues({ issueId: late.id }).patch({ priority: 'urgent' });
+        await asOwner.issues({ issueId: early.id }).patch({ priority: 'low' });
+
+        expect(await ids(asOwner, { sort: 'dueDate' })).toEqual([early.id, late.id, unset.id]);
+        expect(await ids(asOwner, { sort: 'dueDate', dir: 'desc' })).toEqual([
+          late.id,
+          early.id,
+          unset.id,
+        ]);
+        expect(await ids(asOwner, { sort: 'priority' })).toEqual([late.id, early.id, unset.id]);
+        expect(await ids(asOwner, { sort: 'priority', dir: 'desc' })).toEqual([
+          early.id,
+          late.id,
+          unset.id,
+        ]);
+      });
+
+      it('orders by creation and by update, and keeps the newest update first by default', async () => {
+        const { asOwner, columnId } = await setupProject();
+        const older = (await createIssue(asOwner, columnId, { title: 'Older' })).data!;
+        const newer = (await createIssue(asOwner, columnId, { title: 'Newer' })).data!;
+        await asOwner.issues({ issueId: older.id }).patch({ title: 'Older, edited' });
+
+        expect(await ids(asOwner, { sort: 'created' })).toEqual([older.id, newer.id]);
+        expect(await ids(asOwner, { sort: 'created', dir: 'desc' })).toEqual([newer.id, older.id]);
+        expect(await ids(asOwner, { sort: 'updated' })).toEqual([newer.id, older.id]);
+        expect(await ids(asOwner, {})).toEqual([older.id, newer.id]);
+      });
+
+      it('rejects an unknown sort or direction', async () => {
+        const { asOwner } = await setupProject();
+        expect((await list(asOwner, { sort: 'title' })).status).toBe(400);
+        expect((await list(asOwner, { sort: 'position', dir: 'up' })).status).toBe(400);
+      });
     });
 
     it('denies a non-member', async () => {
@@ -1615,6 +2206,58 @@ describe('issues', () => {
 
       // The foreign issue is still on its own board.
       expect((await issuesOf(asOwner, 'OPS')).map((i) => i.id)).toContain(foreign.id);
+    });
+
+    it('applies one patch to every issue named by key', async () => {
+      const { asOwner, columnId, columnIds } = await setupProject();
+      const a = (await createIssue(asOwner, columnId)).data!;
+      const b = (await createIssue(asOwner, columnId)).data!;
+      const target = columnIds[2];
+
+      const res = await asOwner
+        .projects({ projectKey: 'MKT' })
+        .issues.bulk.patch({ keys: [a.identifier, b.identifier], patch: { columnId: target } });
+      expect(res.status).toBe(200);
+      expect(res.data).toMatchObject({ updated: 2 });
+
+      const list = await issuesOf(asOwner);
+      expect(list.find((i) => i.id === a.id)?.columnId).toBe(target);
+      expect(list.find((i) => i.id === b.id)?.columnId).toBe(target);
+    });
+
+    it('ignores keys of another project and keys with no issue', async () => {
+      const { asOwner, columnId } = await setupProject();
+      const mine = (await createIssue(asOwner, columnId)).data!;
+      await createProject(asOwner, { key: 'OPS', name: 'Ops' });
+      const opsColumn = (await asOwner.projects({ projectKey: 'OPS' }).get()).data!.columns[0].id;
+      const foreign = (
+        await asOwner
+          .projects({ projectKey: 'OPS' })
+          .issues.post({ columnId: opsColumn, title: 'X' })
+      ).data!;
+
+      const res = await asOwner
+        .projects({ projectKey: 'MKT' })
+        .issues.bulk.archive.post({ keys: [mine.identifier, foreign.identifier, 'MKT-999'] });
+      expect(res.data).toMatchObject({ archived: 1 });
+
+      expect((await issuesOf(asOwner, 'OPS')).map((i) => i.id)).toContain(foreign.id);
+      expect((await issuesOf(asOwner)).map((i) => i.id)).not.toContain(mine.id);
+    });
+
+    it('takes either ids or keys', async () => {
+      const { asOwner, columnId } = await setupProject();
+      const issue = (await createIssue(asOwner, columnId)).data!;
+      const bulk = asOwner.projects({ projectKey: 'MKT' }).issues.bulk;
+
+      const both = await bulk.patch({
+        ids: [issue.id],
+        keys: [issue.identifier],
+        patch: { priority: 'high' },
+      });
+      expect(both.status).toBe(400);
+      expect((await bulk.patch({ patch: { priority: 'high' } })).status).toBe(400);
+      expect((await bulk.patch({ keys: ['mkt-1'], patch: { priority: 'high' } })).status).toBe(400);
     });
 
     it('rejects an empty id list', async () => {

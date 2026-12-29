@@ -1,4 +1,6 @@
 import { request } from '@/lib/api/core/client';
+import type { SlackApp, SlackAppPatch } from '@/lib/api/endpoints/slack';
+import type { DiscordApp, DiscordAppPatch } from '@/lib/api/endpoints/discord';
 import type { MemberRole } from '@/lib/api/endpoints/members';
 import type { TeamRole } from '@/lib/api/endpoints/teams';
 import type { NotificationEncryption } from '@/lib/api/endpoints/notificationSettings';
@@ -14,20 +16,51 @@ import { pageQuery, type Page, type PageParams } from '@/lib/api/core/paging';
 // Who may create an account on this instance.
 export type RegistrationMode = 'open' | 'invite' | 'closed';
 
+// Where a new account with no invitation joins on its own: the team on teamRole, and projectId on
+// roleId when it names a project (null roleId: the team's default role).
+export interface AutoJoin {
+  teamId: number;
+  teamRole: 'member' | 'manager';
+  projectId: number | null;
+  roleId: number | null;
+}
+
+// A team a new account may join, with its workspace, its open projects and the roles it assigns.
+export interface JoinTarget {
+  id: number;
+  name: string;
+  image: string | null;
+  workspaceId: number;
+  workspaceName: string;
+  workspaceColor: string | null;
+  workspaceImage: string | null;
+  projects: { id: number; key: string; name: string }[];
+  roles: { id: number; name: string; isDefault: boolean }[];
+}
+
 // The instance sign-in policy. hasEmailProvider tells whether outbound mail works;
 // the options that depend on it cannot be turned on without one.
 export interface InstanceAuthSettings {
   registration: RegistrationMode;
+  // Null: a new account with no invitation asks to join workspaces.
+  autoJoin: AutoJoin | null;
   requireEmailVerification: boolean;
   magicLink: boolean;
   emailPassword: boolean;
   trustProviderEmails: boolean;
   personalWorkspaces: boolean;
+  // False in a build that gives nobody but god a workspace; personalWorkspaces then does nothing.
+  personalWorkspacesAvailable: boolean;
   // Days an invite link stays valid; 0 means invites never expire.
   inviteTtlDays: number;
   inviteSearch: boolean;
   // The domains a new account's address must be at; empty admits any address.
   allowedEmailDomains: string[];
+  // Requests one client address may send: sign-in per 10 seconds, account emails and
+  // sign-in links per minute.
+  signInRateLimit: number;
+  emailRateLimit: number;
+  magicLinkRateLimit: number;
   hasEmailProvider: boolean;
   // Whether Google or the OIDC provider can run. Password sign-in may only be turned
   // off while one of them can.
@@ -36,6 +69,7 @@ export interface InstanceAuthSettings {
 
 export interface InstanceAuthSettingsPatch {
   registration?: RegistrationMode;
+  autoJoin?: AutoJoin | null;
   requireEmailVerification?: boolean;
   magicLink?: boolean;
   emailPassword?: boolean;
@@ -44,6 +78,9 @@ export interface InstanceAuthSettingsPatch {
   inviteTtlDays?: number;
   inviteSearch?: boolean;
   allowedEmailDomains?: string[];
+  signInRateLimit?: number;
+  emailRateLimit?: number;
+  magicLinkRateLimit?: number;
 }
 
 // 'microsoft365' signs in to smtp.office365.com as an app registration (OAuth) instead
@@ -146,6 +183,26 @@ export interface InstanceTelegramSettingsPatch {
   botToken?: string;
 }
 
+// The instance Slack app: what every workspace's projects send Slack notifications
+// through unless a workspace set an app of its own.
+export interface InstanceSlackSettings extends SlackApp {
+  enabled: boolean;
+}
+
+export interface InstanceSlackSettingsPatch extends SlackAppPatch {
+  enabled?: boolean;
+}
+
+// The instance Discord application: what every workspace's projects send Discord
+// notifications through unless a workspace set an application of its own.
+export interface InstanceDiscordSettings extends DiscordApp {
+  enabled: boolean;
+}
+
+export interface InstanceDiscordSettingsPatch extends DiscordAppPatch {
+  enabled?: boolean;
+}
+
 // One account in the instance user directory. `role` is the global better-auth role
 // ("god" for the instance owner), which is unrelated to project membership.
 export interface InstanceUser {
@@ -175,12 +232,7 @@ export interface InstanceUserProject {
   roleId: number | null;
   roleName: string | null;
   permissions: Permissions;
-  // How many owners the project has. 1 on a project this user owns means deleting
-  // the account would leave the project with nobody who can manage it, unless it is in a
-  // workspace of theirs.
   ownerCount: number;
-  // In a workspace this user owns: it passes to the instance owner with the account.
-  inOwnWorkspace: boolean;
   joinedAt: string;
 }
 
@@ -244,6 +296,17 @@ export const updateInstanceAuthSettings = (patch: InstanceAuthSettingsPatch) =>
     method: 'PUT',
     body: JSON.stringify(patch),
   });
+
+export const listJoinTargets = () => request<JoinTarget[]>('/god/join-targets');
+
+// A problem in the configuration of this instance, read from the api's environment. It names the
+// problem, never the value.
+export interface InstanceProblem {
+  key: 'exampleAuthSecret' | 'exampleDatabasePassword' | 'exampleStorageSecret';
+  severity: 'critical' | 'warning';
+}
+
+export const listInstanceProblems = () => request<InstanceProblem[]>('/god/problems');
 
 export const getInstanceEmailSettings = () => request<InstanceEmailSettings>('/god/email-settings');
 
@@ -326,6 +389,23 @@ export const testEmailDraft = (draft: EmailDraft) =>
     body: JSON.stringify(draft),
   });
 
+export const getInstanceSlackSettings = () => request<InstanceSlackSettings>('/god/slack-settings');
+
+export const updateInstanceSlackSettings = (patch: InstanceSlackSettingsPatch) =>
+  request<InstanceSlackSettings>('/god/slack-settings', {
+    method: 'PUT',
+    body: JSON.stringify(patch),
+  });
+
+export const getInstanceDiscordSettings = () =>
+  request<InstanceDiscordSettings>('/god/discord-settings');
+
+export const updateInstanceDiscordSettings = (patch: InstanceDiscordSettingsPatch) =>
+  request<InstanceDiscordSettings>('/god/discord-settings', {
+    method: 'PUT',
+    body: JSON.stringify(patch),
+  });
+
 export const getInstanceTelegramSettings = () =>
   request<InstanceTelegramSettings>('/god/telegram-settings');
 
@@ -357,8 +437,13 @@ export interface AgentSettings {
   traceRetentionDays: number;
   // Seconds one agent run may take; an agent's own limit cannot exceed it.
   maxRunSeconds: number;
+  maxModelWaitSeconds: number;
   // Runs of internal agents in flight at once across the instance. 0 sets no limit.
   maxConcurrentRuns: number;
+  // Characters of an agent's answer that are saved. 0 sets no limit.
+  maxAnswerChars: number;
+  // Whether external agents' model calls count in AI usage and AI budgets.
+  countExternalAgents: boolean;
 }
 
 export const getInstanceAgentSettings = () => request<AgentSettings>('/god/agent-settings');
@@ -382,6 +467,38 @@ export const updateInstanceSharingSettings = (body: SharingSettings) =>
     body: JSON.stringify(body),
   });
 
+// Who may read the API docs, in the app and at the api's /docs and /api/auth/reference.
+export type ApiDocsAudience = 'nobody' | 'god' | 'everyone';
+
+export interface ApiDocsSettings {
+  audience: ApiDocsAudience;
+}
+
+export const getInstanceApiDocsSettings = () => request<ApiDocsSettings>('/god/api-docs-settings');
+
+export const updateInstanceApiDocsSettings = (body: ApiDocsSettings) =>
+  request<ApiDocsSettings>('/god/api-docs-settings', {
+    method: 'PUT',
+    body: JSON.stringify(body),
+  });
+
+export interface ApiKeySettings {
+  // 0 sets no limit, or leaves requestsPerMinuteCap where there is one.
+  requestsPerMinute: number;
+  // The most requestsPerMinute may be on this instance; 0 when nothing caps it.
+  requestsPerMinuteCap: number;
+}
+
+export const getInstanceApiKeySettings = () => request<ApiKeySettings>('/god/api-key-settings');
+
+export type ApiKeySettingsBody = Pick<ApiKeySettings, 'requestsPerMinute'>;
+
+export const updateInstanceApiKeySettings = (body: ApiKeySettingsBody) =>
+  request<ApiKeySettings>('/god/api-key-settings', {
+    method: 'PUT',
+    body: JSON.stringify(body),
+  });
+
 // The sites that may show the shared work items and views, and the public pages, in a frame.
 export interface EmbedSites {
   origins: string[];
@@ -399,6 +516,46 @@ export const getInstanceStorageSettings = () => request<StorageSettings>('/god/s
 
 export const updateInstanceStorageSettings = (patch: StorageSettingsPatch) =>
   request<StorageSettings>('/god/storage-settings', {
+    method: 'PUT',
+    body: JSON.stringify(patch),
+  });
+
+// How the background jobs of the api, the worker and the bot run. Each job reads them on
+// its next pass, so a change applies without a restart.
+export interface JobSettings {
+  webhooks: {
+    // Also paces notification deliveries: the worker sends both on one pass.
+    pollIntervalMs: number;
+    batchSize: number;
+    timeoutMs: number;
+    maxAttempts: number;
+    disableThreshold: number;
+    leaseSeconds: number;
+    retentionDays: number;
+    cleanupIntervalMinutes: number;
+  };
+  notifications: { batchSize: number; maxAttempts: number; leaseSeconds: number };
+  imports: { pollIntervalMs: number };
+  agentRuns: { pollIntervalMs: number; maxAttempts: number; leaseSeconds: number };
+  agentChat: {
+    leaseSeconds: number;
+    maxAttempts: number;
+    claimWaitMs: number;
+    claimPollMs: number;
+    streamPollMs: number;
+    historyMessages: number;
+  };
+  agentInvocations: { pollIntervalMs: number; timeoutMs: number };
+  sweeps: { autoArchiveMinutes: number; tracePruneMinutes: number; shareExpiryMinutes: number };
+  bot: { configPollIntervalMs: number };
+}
+
+export type JobSettingsPatch = { [G in keyof JobSettings]?: Partial<JobSettings[G]> };
+
+export const getInstanceJobSettings = () => request<JobSettings>('/god/job-settings');
+
+export const updateInstanceJobSettings = (patch: JobSettingsPatch) =>
+  request<JobSettings>('/god/job-settings', {
     method: 'PUT',
     body: JSON.stringify(patch),
   });
@@ -440,12 +597,8 @@ export const setInstanceUserActive = (userId: string, active: boolean) =>
 export const verifyInstanceUserEmail = (userId: string) =>
   request<InstanceUserDetail>(`/god/users/${userId}/verify-email`, { method: 'POST' });
 
-// `withProjects` takes down the projects the user owns alone; without it the API
-// refuses to delete an account that would leave a project ownerless.
-export const deleteInstanceUser = (userId: string, withProjects: boolean) =>
-  request<void>(`/god/users/${userId}${withProjects ? '?withProjects=true' : ''}`, {
-    method: 'DELETE',
-  });
+export const deleteInstanceUser = (userId: string) =>
+  request<void>(`/god/users/${userId}`, { method: 'DELETE' });
 
 // The instance project directory: one page of projects, and one project with its
 // members. Search and paging run on the server.

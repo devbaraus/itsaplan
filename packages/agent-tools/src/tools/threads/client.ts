@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import type { GraphApiResponse, ToolConfig } from '../../types';
 import { sleep } from '../time';
 
@@ -5,13 +6,54 @@ import { sleep } from '../time';
 // integration credential's long-lived user access token as the access_token query
 // param. User-scoped endpoints are addressed as "me", which the API resolves to the
 // token owner, so no numeric user id needs to be configured.
-const THREADS_BASE = 'https://graph.threads.net/v1.0';
+export const THREADS_BASE = 'https://graph.threads.net/v1.0';
 
 // The access token from the integration credential.
 export function threadsToken(credential: ToolConfig): string {
   const token = credential.accessToken ? String(credential.accessToken) : '';
   if (!token) throw new Error('No Threads access token configured.');
   return token;
+}
+
+// A model-supplied id becomes the start of the request path, so anything but a numeric media
+// id is refused before it is sent: "me", a path or a query string would reach other
+// endpoints, such as publishing, with the credential's token.
+export function threadsId(what: string) {
+  return z.string().regex(/^\d+$/, `${what} is a Threads media id: digits only.`);
+}
+
+// A model-supplied Graph `fields` list. The tools never need a token field and a token in a
+// response would reach the model, so the list is held to field names with `{}` expansions
+// and access_token is refused at any depth.
+export function graphFields() {
+  return z
+    .string()
+    .refine(
+      isFieldList,
+      'Comma-separated field names, with {} for nested fields; access_token is not allowed.',
+    );
+}
+
+function isFieldList(value: string): boolean {
+  let depth = 0;
+  let prev: 'start' | 'name' | 'open' | 'comma' | 'close' = 'start';
+  for (const token of value.match(/[a-z0-9_]+|./gs) ?? []) {
+    if (/^[a-z0-9_]+$/.test(token)) {
+      if (prev === 'close' || token === 'access_token') return false;
+      prev = 'name';
+    } else if (token === '{' && prev === 'name') {
+      depth++;
+      prev = 'open';
+    } else if (token === ',' && (prev === 'name' || prev === 'close')) {
+      prev = 'comma';
+    } else if (token === '}' && (prev === 'name' || prev === 'close') && depth > 0) {
+      depth--;
+      prev = 'close';
+    } else {
+      return false;
+    }
+  }
+  return depth === 0 && (prev === 'name' || prev === 'close');
 }
 
 // Send a request to the Threads API. Params (including access_token) go in the query
@@ -22,7 +64,8 @@ export async function threadsRequest(
   path: string,
   params: Record<string, unknown>,
 ): Promise<GraphApiResponse> {
-  const url = new URL(`${THREADS_BASE}/${path}`);
+  // An approved call replays its stored arguments without the schema check.
+  const url = new URL(`${THREADS_BASE}/${path.split('/').map(encodeURIComponent).join('/')}`);
   for (const [k, v] of Object.entries(params)) {
     if (v != null) url.searchParams.set(k, String(v));
   }

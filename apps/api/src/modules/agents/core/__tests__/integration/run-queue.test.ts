@@ -11,6 +11,8 @@ import {
   claimDueRuns,
   markRunSuccess,
   markRunFailed,
+  reserveModelWait,
+  runEnded,
   scheduleRunRetry,
 } from '../../run-queue';
 
@@ -57,10 +59,59 @@ describe('agent_run queue store', () => {
     await resetDb();
   });
 
+  it('reserves wait time for the current claim and rejects a stale attempt', async () => {
+    const { asOwner, columnId } = await setup();
+    const { runId } = await enqueueRun(asOwner, columnId);
+    await claimDueRuns();
+    const lease = (await readRun(runId)).nextAttemptAt;
+    expect(await reserveModelWait(runId, 1, 120)).toBe(true);
+    expect((await readRun(runId)).nextAttemptAt.getTime()).toBe(lease.getTime() + 120_000);
+    expect(await runEnded(runId, 1)).toBe(false);
+
+    await db
+      .update(agentRun)
+      .set({ nextAttemptAt: new Date(0) })
+      .where(eq(agentRun.id, runId));
+    expect(await reserveModelWait(runId, 1, 120)).toBe(false);
+    await claimDueRuns();
+    const reclaimed = await readRun(runId);
+    expect(reclaimed.attempts).toBe(2);
+    expect(await runEnded(runId, 1)).toBe(true);
+    expect(await reserveModelWait(runId, 1, 120)).toBe(false);
+    await scheduleRunRetry(runId, 1000, 'late retry', 1);
+    expect(await markRunFailed(runId, 'late failure', undefined, 1)).toBe(false);
+    expect(await markRunSuccess(runId, 'late result', null, 1)).toBe(false);
+    expect(await readRun(runId)).toEqual(reclaimed);
+  });
+
   it('enqueues a run as pending with zero attempts', async () => {
     const { asOwner, columnId } = await setup();
     const { runId } = await enqueueRun(asOwner, columnId);
     expect(await readRun(runId)).toMatchObject({ status: 'pending', attempts: 0, lastError: null });
+  });
+
+  it('queues a run in the thread of its issue, and one on no issue in a thread of its own', async () => {
+    const { asOwner, columnId } = await setup();
+    const { agent, issue, runId } = await enqueueRun(asOwner, columnId);
+    expect(await readRun(runId)).toMatchObject({
+      threadId: `issue:${issue.id}:${agent.projects[0].id}:${agent.id}`,
+      continuesThread: false,
+    });
+    const own = await enqueueAgentRun({
+      agentId: agent.id,
+      projectId: agent.projects[0].id,
+      issueId: null,
+      sourceActivityId: null,
+      prompt: 'research',
+      trigger: 'api',
+    });
+    expect((await readRun(own)).threadId).toMatch(/^run:[0-9a-f-]{36}$/);
+
+    const claimed = await claimDueRuns();
+    expect(claimed.find((r) => r.id === runId)).toMatchObject({
+      threadId: `issue:${issue.id}:${agent.projects[0].id}:${agent.id}`,
+      continuesThread: false,
+    });
   });
 
   it('claims a due run, bumps attempts, and holds the lease so it is not re-claimed', async () => {
@@ -107,6 +158,30 @@ describe('agent_run queue store', () => {
 
     await markRunSuccess(runId, 'done', null);
     expect((await claimDueRuns()).map((r) => r.id)).toEqual([second.id]);
+  });
+
+  it('runs the runs of one conversation on no issue one at a time', async () => {
+    const { asOwner } = await setup();
+    const agent = (
+      await createAgent(asOwner, 'MKT', { name: 'Bot', username: 'bot', kind: 'internal' })
+    ).data!.agent;
+    const queue = (conversation?: string) =>
+      enqueueAgentRun({
+        agentId: agent.id,
+        projectId: agent.projects[0].id,
+        issueId: null,
+        sourceActivityId: null,
+        prompt: 'do it',
+        conversation: conversation ? { id: conversation, continues: false } : undefined,
+      });
+    const first = await queue('ticket:1');
+    const second = await queue('ticket:1');
+    const other = await queue('ticket:2');
+    const alone = await queue();
+    expect((await claimDueRuns()).map((r) => r.id).sort()).toEqual([first, other, alone].sort());
+    expect(await claimDueRuns()).toEqual([]);
+    await markRunSuccess(first, 'done', null);
+    expect((await claimDueRuns()).map((r) => r.id)).toEqual([second]);
   });
 
   it('counts the in-flight runs a run waits behind', async () => {
@@ -170,10 +245,36 @@ describe('agent_run queue store', () => {
     expect(row.nextAttemptAt.getTime()).toBeGreaterThan(Date.now());
   });
 
-  it('truncates a long error to the column limit', async () => {
+  it('keeps the end of a long error up to 2,000 characters', async () => {
     const { asOwner, columnId } = await setup();
     const { runId } = await enqueueRun(asOwner, columnId);
-    await markRunFailed(runId, 'x'.repeat(600));
-    expect((await readRun(runId)).lastError).toHaveLength(500);
+    const error = `${'x'.repeat(2500)}end`;
+    await markRunFailed(runId, error);
+    expect((await readRun(runId)).lastError).toBe(`…${error.slice(-1999)}`);
+  });
+
+  it('saves the start of an output up to the instance answer limit', async () => {
+    const { asOwner, columnId } = await setup();
+    await asOwner.god['agent-settings'].put({ maxAnswerChars: 4 });
+    const { runId } = await enqueueRun(asOwner, columnId);
+    await markRunSuccess(runId, 'done and more', null);
+    expect((await readRun(runId)).output).toBe('done');
+  });
+
+  it('saves the start of a failed run output up to the instance answer limit', async () => {
+    const { asOwner, columnId } = await setup();
+    await asOwner.god['agent-settings'].put({ maxAnswerChars: 4 });
+    const { runId } = await enqueueRun(asOwner, columnId);
+    await markRunFailed(runId, 'Timed out', 'half of it');
+    expect(await readRun(runId)).toMatchObject({ lastError: 'Timed out', output: 'half' });
+  });
+
+  it('saves an output whole when the answer limit is 0', async () => {
+    const { asOwner, columnId } = await setup();
+    await asOwner.god['agent-settings'].put({ maxAnswerChars: 0 });
+    const { runId } = await enqueueRun(asOwner, columnId);
+    const output = 'x'.repeat(250_000);
+    await markRunSuccess(runId, output, null);
+    expect((await readRun(runId)).output).toBe(output);
   });
 });

@@ -8,6 +8,7 @@ import {
   projectColumn,
   issue,
   issueActivity,
+  issueStatus,
   importJob,
   importRecord,
   issueLabel,
@@ -20,6 +21,8 @@ import {
   customFieldOption,
   projectMember,
   user,
+  userPreference,
+  cycle,
   issueType,
   initiative,
   initiativeLabel,
@@ -39,6 +42,9 @@ import {
 import { runCreate } from '../../import-worker';
 import type { SourceReader } from '../../reader';
 import type { CanonicalComment, CanonicalInitiative, CanonicalIssue } from '../../canonical';
+import { ImportLogBuffer } from '../../import-log';
+
+const log = new ImportLogBuffer();
 
 // Like import-rewrite's tests: the job row is 'paused' so no other test's
 // claimDueImportJobs picks it up, and runCreate is called directly with the job
@@ -47,7 +53,7 @@ import type { CanonicalComment, CanonicalInitiative, CanonicalIssue } from '../.
 async function makeCreateJob(): Promise<ClaimedImportJob> {
   const [ws] = await db
     .insert(workspace)
-    .values({ name: 'Importers' })
+    .values({ name: 'Importers', slug: `importers-${crypto.randomUUID()}` })
     .returning({ id: workspace.id });
   const [teamRow] = await db
     .insert(team)
@@ -84,6 +90,7 @@ async function makeCreateJob(): Promise<ClaimedImportJob> {
     credentialCiphertext: null,
     credentialIv: null,
     credentialAuthTag: null,
+    timezone: 'UTC',
   };
 }
 
@@ -208,6 +215,88 @@ async function addProjectMember(projectId: number, email: string): Promise<strin
 }
 
 describe('runCreate', () => {
+  for (const deleted of ['past', 'current']) {
+    it(`keeps the timeline when a mapped ${deleted} column was deleted`, async () => {
+      const job = await makeCreateJob();
+      const [backlog] = await db
+        .select()
+        .from(projectColumn)
+        .where(eq(projectColumn.projectId, job.projectId));
+      const [removed] = await db
+        .insert(projectColumn)
+        .values({ projectId: job.projectId, name: 'Removed', position: 2 })
+        .returning();
+      const kept = deleted === 'past' ? 'current' : 'past';
+      await upsertImportRecord(job.id, 'state', kept, 'state', backlog!.id);
+      await upsertImportRecord(job.id, 'state', deleted, 'state', removed!.id);
+      await db.delete(projectColumn).where(eq(projectColumn.id, removed!.id));
+      await insertDiscoveredIds(job.id, 'issue', [ISSUE.sourceId]);
+      const reader = readerForIssues([{ ...ISSUE, stateSourceId: 'current' }]);
+      const changed = '2026-01-03T00:00:00Z';
+      reader.listIssueStatusHistory = async () => [
+        { stateSourceId: 'past', enteredAt: ISSUE.createdAt! },
+        { stateSourceId: 'current', enteredAt: changed },
+      ];
+      const warnings = new ImportLogBuffer();
+      await runCreate(job, reader, warnings);
+
+      const record = await findImportRecord(job.id, 'issue', ISSUE.sourceId);
+      const history = await db
+        .select()
+        .from(issueStatus)
+        .where(eq(issueStatus.issueId, record!.localId!))
+        .orderBy(issueStatus.enteredAt);
+      expect(history).toMatchObject([
+        {
+          columnId: deleted === 'past' ? null : backlog!.id,
+          enteredAt: new Date(ISSUE.createdAt!),
+          leftAt: new Date(changed),
+        },
+        { columnId: backlog!.id, enteredAt: new Date(changed), leftAt: null },
+      ]);
+      expect(warnings.drain()).toContainEqual(
+        expect.objectContaining({ level: 'warn', message: expect.stringContaining('column') }),
+      );
+    });
+  }
+
+  it('uses states, labels and custom fields beyond the first page for the first issue', async () => {
+    const job = await makeCreateJob();
+    // Only the last record of each kind still exists at the source when Create reads it.
+    const missing = Array.from({ length: 1000 }, (_, i) => `missing-${i}`);
+    await insertDiscoveredIds(job.id, 'state', [...missing, ISSUE.stateSourceId]);
+    await insertDiscoveredIds(job.id, 'label', [...missing, 'label-web']);
+    await insertDiscoveredIds(job.id, 'custom_field', [...missing, 'field-spec']);
+    await insertDiscoveredIds(job.id, 'issue', [ISSUE.sourceId]);
+    const reader = readerForIssues([
+      {
+        ...ISSUE,
+        labelSourceIds: ['label-web'],
+        customFields: [{ fieldSourceId: 'field-spec', value: 'Draft' }],
+      },
+    ]);
+    reader.listIssueComments = async () => [];
+    reader.listStates = async () => [
+      { sourceId: ISSUE.stateSourceId, name: 'Review', category: 'started' },
+    ];
+    reader.listLabels = async () => [{ sourceId: 'label-web', name: 'Web' }];
+    reader.listCustomFields = async () => [
+      { sourceId: 'field-spec', name: 'Spec', fieldType: 'text', options: [] },
+    ];
+
+    await runCreate(job, reader, log);
+
+    const rows = await db
+      .select({ state: projectColumn.name, label: label.name, spec: issueFieldValue.valueText })
+      .from(issue)
+      .innerJoin(projectColumn, eq(projectColumn.id, issue.columnId))
+      .leftJoin(issueLabel, eq(issueLabel.issueId, issue.id))
+      .leftJoin(label, eq(label.id, issueLabel.labelId))
+      .leftJoin(issueFieldValue, eq(issueFieldValue.issueId, issue.id))
+      .where(eq(issue.projectId, job.projectId));
+    expect(rows).toEqual([{ state: 'Review', label: 'Web', spec: 'Draft' }]);
+  });
+
   it('creates custom fields, checklists, watchers and an archived issue, once across a retry', async () => {
     const job = await makeCreateJob();
     const ada = await addProjectMember(job.projectId, `ada-${job.id}@example.test`);
@@ -243,8 +332,8 @@ describe('runCreate', () => {
       { sourceId: 'checklist-2', title: 'Checklist', items: [] },
     ];
 
-    await runCreate(job, reader);
-    await runCreate(job, reader);
+    await runCreate(job, reader, log);
+    await runCreate(job, reader, log);
 
     const [created] = await db.select().from(issue).where(eq(issue.projectId, job.projectId));
     expect(created!.assigneeUserId).toBe(ada);
@@ -253,7 +342,7 @@ describe('runCreate', () => {
       .select({ userId: issueWatcher.userId })
       .from(issueWatcher)
       .where(eq(issueWatcher.issueId, created!.id));
-    expect(watchers).toEqual([{ userId: bob }]);
+    expect(watchers.map((w) => w.userId).sort()).toEqual([ada, bob].sort());
 
     const fields = await db
       .select({ id: customField.id, name: customField.name, fieldType: customField.fieldType })
@@ -297,6 +386,71 @@ describe('runCreate', () => {
       { content: 'First', done: true },
       { content: 'Second', done: false },
     ]);
+  });
+
+  it('does not make an assignee who turned auto-subscribe off watch the issue', async () => {
+    const job = await makeCreateJob();
+    const email = `ada-${job.id}@example.test`;
+    const ada = await addProjectMember(job.projectId, email);
+    await db.insert(userPreference).values({ userId: ada, autoWatch: false });
+    await insertDiscoveredIds(job.id, 'issue', [ISSUE.sourceId]);
+
+    await runCreate(job, readerForIssues([{ ...ISSUE, assigneeEmail: email }]), log);
+
+    const [created] = await db.select().from(issue).where(eq(issue.projectId, job.projectId));
+    expect(created!.assigneeUserId).toBe(ada);
+    expect(await db.$count(issueWatcher, eq(issueWatcher.issueId, created!.id))).toBe(0);
+  });
+
+  it('creates no parallel cycles: the issues of one go to the cycle that runs those days', async () => {
+    const job = await makeCreateJob();
+    await insertDiscoveredIds(job.id, 'cycle', ['app', 's2', 's1']);
+    await insertDiscoveredIds(job.id, 'issue', [ISSUE.sourceId]);
+    const reader = readerForIssues([{ ...ISSUE, cycleSourceId: 'app' }]);
+    reader.listCycles = async () => [
+      { sourceId: 'app', name: 'App', startDate: '2020-01-20', endDate: '2020-02-05' },
+      { sourceId: 's2', name: 'Sprint 2', startDate: '2020-01-15', endDate: '2020-01-28' },
+      { sourceId: 's1', name: 'Sprint 1', startDate: '2020-01-01', endDate: '2020-01-15' },
+    ];
+    const jobLog = new ImportLogBuffer();
+
+    await runCreate(job, reader, jobLog);
+
+    const cycles = await db
+      .select({ id: cycle.id, name: cycle.name, start: cycle.startDate, end: cycle.endDate })
+      .from(cycle)
+      .where(eq(cycle.projectId, job.projectId))
+      .orderBy(cycle.startDate);
+    expect(cycles).toEqual([
+      { id: expect.any(Number), name: 'Sprint 1', start: '2020-01-01', end: '2020-01-14' },
+      { id: expect.any(Number), name: 'Sprint 2', start: '2020-01-15', end: '2020-01-28' },
+    ]);
+    const [created] = await db.select().from(issue).where(eq(issue.projectId, job.projectId));
+    expect(created!.cycleId).toBe(cycles[1]!.id);
+    expect(jobLog.drain().map((line) => line.message)).toContain(
+      'Cycle "App" runs at the same time as "Sprint 2", and a project has one cycle at a time, so its issues go to "Sprint 2"',
+    );
+  });
+
+  it('leaves out estimates and time entries too large to store', async () => {
+    const job = await makeCreateJob();
+    const email = `ada-${job.id}@example.test`;
+    await addProjectMember(job.projectId, email);
+    const huge = { ...ISSUE, estimatePoints: 1.5e308, estimateMinutes: 3e9 };
+    await insertDiscoveredIds(job.id, 'issue', [huge.sourceId]);
+    const reader = readerForIssues([huge]);
+    reader.listIssueComments = async () => [];
+    reader.listIssueWorklogs = async () => [
+      { sourceId: 'w-1', authorEmail: email, minutes: 3e9, spentOn: '2026-01-03', note: null },
+    ];
+
+    await runCreate(job, reader, new ImportLogBuffer());
+
+    const [created] = await db.select().from(issue).where(eq(issue.projectId, job.projectId));
+    expect(created).toMatchObject({ estimatePoints: null, estimateMinutes: null });
+    expect(
+      await db.select().from(issueWorklog).where(eq(issueWorklog.issueId, created!.id)),
+    ).toHaveLength(0);
   });
 
   it('creates issue types, initiatives, estimates, time entries and the other field types', async () => {
@@ -373,16 +527,28 @@ describe('runCreate', () => {
       },
     ];
 
-    await runCreate(job, reader);
-    await runCreate(job, reader);
+    const jobLog = new ImportLogBuffer();
+    await runCreate(job, reader, jobLog);
+    await runCreate(job, reader, jobLog);
 
+    expect(jobLog.drain()).toContainEqual({
+      level: 'warn',
+      message: 'A time entry was left out: its author is not a member of this project',
+      count: 2,
+      once: false,
+    });
     const [created] = await db.select().from(issue).where(eq(issue.projectId, job.projectId));
     const [type] = await db.select().from(issueType).where(eq(issueType.id, created!.typeId!));
     expect(type!.name).toBe('Story');
     expect(Number(created!.estimatePoints)).toBe(5);
     expect(created!.estimateMinutes).toBe(90);
 
-    const made = await db.select().from(initiative).where(eq(initiative.projectId, job.projectId));
+    const made = await db
+      .select()
+      .from(initiative)
+      .innerJoin(project, eq(project.teamId, initiative.teamId))
+      .where(eq(project.id, job.projectId))
+      .then((rows) => rows.map((row) => row.initiative));
     expect(made).toHaveLength(1);
     expect(created!.initiativeId).toBe(made[0]!.id);
     expect(made[0]).toMatchObject({
@@ -463,7 +629,7 @@ describe('runCreate', () => {
       { sourceId: 'field-points', name: 'Points', fieldType: 'number', options: [] },
     ];
 
-    await runCreate(job, reader);
+    await runCreate(job, reader, log);
 
     expect(await findImportRecord(job.id, 'custom_field', 'field-size')).toEqual({
       localId: existing!.id,
@@ -487,8 +653,8 @@ describe('runCreate', () => {
     await insertDiscoveredIds(job.id, 'issue', [ISSUE.sourceId]);
     const reader = readerWithFlakyComments();
 
-    await expect(runCreate(job, reader)).rejects.toThrow('source returned 503');
-    await runCreate(job, reader);
+    await expect(runCreate(job, reader, log)).rejects.toThrow('source returned 503');
+    await runCreate(job, reader, log);
 
     const issues = await db
       .select({ id: issue.id })
@@ -518,9 +684,13 @@ describe('runCreate', () => {
       },
     ];
 
-    await runCreate(job, reader);
+    await runCreate(job, reader, log);
     const [savedJob] = await db.select().from(importJob).where(eq(importJob.id, job.id));
-    await runCreate({ ...job, cursor: savedJob!.cursor as ClaimedImportJob['cursor'] }, reader);
+    await runCreate(
+      { ...job, cursor: savedJob!.cursor as ClaimedImportJob['cursor'] },
+      reader,
+      log,
+    );
 
     const issues = await db.select().from(issue).where(eq(issue.projectId, job.projectId));
     expect(issues).toHaveLength(1);
@@ -568,9 +738,13 @@ describe('runCreate', () => {
       { ...COMMENTS[1]!, replyToSourceId: 'identical-comment' },
     ];
 
-    await runCreate(job, reader);
+    await runCreate(job, reader, log);
     const [savedJob] = await db.select().from(importJob).where(eq(importJob.id, job.id));
-    await runCreate({ ...job, cursor: savedJob!.cursor as ClaimedImportJob['cursor'] }, reader);
+    await runCreate(
+      { ...job, cursor: savedJob!.cursor as ClaimedImportJob['cursor'] },
+      reader,
+      log,
+    );
 
     expect(await findImportRecord(job.id, 'comment', first.sourceId)).toEqual({ localId: firstId });
     expect(await findImportRecord(job.id, 'comment', 'identical-comment')).toEqual({
@@ -605,12 +779,12 @@ describe('runCreate', () => {
       if (id === 'batch-1' && fail) throw new Error('interrupted batch');
       return issues.find((item) => item.sourceId === id)!;
     };
-    await expect(runCreate(job, reader)).rejects.toThrow('interrupted batch');
+    await expect(runCreate(job, reader, log)).rejects.toThrow('interrupted batch');
     const [failedJob] = await db.select().from(importJob).where(eq(importJob.id, job.id));
     expect(failedJob!.cursor).toEqual({});
     fail = false;
     reads.length = 0;
-    await runCreate(job, reader);
+    await runCreate(job, reader, log);
     expect(reads).toHaveLength(15);
     expect(reads[0]).toBe('batch-0');
     const [saved] = await db.select().from(importJob).where(eq(importJob.id, job.id));
@@ -622,14 +796,47 @@ describe('runCreate', () => {
     expect(saved!.cursor).toEqual({ lastRecordId: records[14]!.id });
     job.cursor = saved!.cursor as ClaimedImportJob['cursor'];
     reads.length = 0;
-    await runCreate(job, reader);
+    await runCreate(job, reader, log);
     expect(reads).toEqual(['batch-15']);
     const [last] = await db.select().from(importJob).where(eq(importJob.id, job.id));
     job.cursor = last!.cursor as ClaimedImportJob['cursor'];
-    await runCreate(job, reader);
+    await runCreate(job, reader, log);
     const [finished] = await db.select().from(importJob).where(eq(importJob.id, job.id));
     expect(finished!.phase).toBe('link');
     const imported = await db.select().from(issue).where(eq(issue.projectId, job.projectId));
     expect(imported).toHaveLength(16);
+  });
+
+  it("logs a cycle the team's own cycles leave out, and the phase it goes on to", async () => {
+    const job = await makeCreateJob();
+    const [owner] = await db
+      .select({ teamId: project.teamId })
+      .from(project)
+      .where(eq(project.id, job.projectId));
+    await db.update(team).set({ teamCycles: true }).where(eq(team.id, owner!.teamId));
+    await insertDiscoveredIds(job.id, 'cycle', ['sprint-1']);
+    const reader = readerForIssues([]);
+    reader.listCycles = async () => [
+      { sourceId: 'sprint-1', name: 'Sprint 1', startDate: '2026-01-01', endDate: '2026-01-14' },
+    ];
+    const jobLog = new ImportLogBuffer();
+
+    await runCreate(job, reader, jobLog);
+
+    expect(jobLog.drain()).toEqual([
+      {
+        level: 'warn',
+        message:
+          'Cycle "Sprint 1" was left out: the team uses team cycles, and none of its current cycles has this name',
+        count: 1,
+        once: false,
+      },
+      {
+        level: 'info',
+        message: 'Linking issues to their parents and related issues',
+        count: 1,
+        once: false,
+      },
+    ]);
   });
 });

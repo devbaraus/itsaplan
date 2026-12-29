@@ -6,36 +6,34 @@ import {
 import ListSkeleton from '@/components/common/skeleton/ListSkeleton';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import {
-  Sheet,
-  SheetContent,
-  SheetDescription,
-  SheetHeader,
-  SheetTitle,
-} from '@/components/ui/sheet';
-import { useSettingsCan } from '../../context/settingsPermission';
+import SheetBar, { SHEET_CLASS } from '@/components/common/overlay/SheetBar';
+import { cn } from '@/lib/utils';
+import { Sheet, SheetContent, SheetDescription } from '@/components/ui/sheet';
 import { useScheduleTypeName } from '../../hooks/useScheduleTypeName';
 import { formatUtc, parseScheduleInput } from '../../utils/cronSchedule';
 import SettingsScheduleRunsList from './SettingsScheduleRunsList';
 import { useTranslations } from 'next-intl';
 
+// A schedule's runs, in a sheet over its list. `canEdit` is whether the person edits the schedules
+// of its project, which cancels its runs.
 export function SettingsScheduleRunsSheet({
   projectKey,
   schedule,
+  canEdit,
   columnName,
   onClose,
 }: {
   projectKey: string;
   schedule: AgentSchedule | null;
+  canEdit: boolean;
   columnName: string | null;
   onClose: () => void;
 }) {
   const t = useTranslations('settings.schedules');
   const tRun = useTranslations('issue.agentRuns');
-  const can = useSettingsCan();
   const query = useAgentScheduleRuns(projectKey, schedule?.id ?? null);
-  const cancelRuns = useCancelAgentScheduleRuns(projectKey);
-  const canCancel = can('edit') && schedule?.canTrigger === true;
+  const cancelRuns = useCancelAgentScheduleRuns();
+  const canCancel = canEdit && schedule?.canTrigger === true;
   const runs = query.isError ? [] : (query.data ?? []);
   const typeName = useScheduleTypeName();
   // A type the hosted build added, which starts when its trigger fires.
@@ -54,32 +52,35 @@ export function SettingsScheduleRunsSheet({
   else if (delayMin > 0) nextRun = t('startsAfter', { minutes: delayMin });
 
   function cancel(runId?: number) {
-    if (schedule) cancelRuns.mutate({ scheduleId: schedule.id, runId });
+    if (schedule) cancelRuns.mutate({ projectKey, scheduleId: schedule.id, runId });
   }
 
   return (
     <Sheet open={schedule != null} onOpenChange={(open) => !open && onClose()}>
-      <SheetContent side="right" className="w-full gap-0 p-0 sm:max-w-xl">
-        <SheetHeader className="border-b bg-muted/30">
+      <SheetContent side="right" className={cn(SHEET_CLASS, 'w-full sm:max-w-xl')}>
+        <SheetBar title={t('runHistory')} />
+        <div className="space-y-1 border-b px-6 py-3">
           <div className="flex min-w-0 items-center gap-2">
+            <span className="truncate text-sm font-medium" dir="auto">
+              {schedule?.name}
+            </span>
             <Badge
               variant={schedule?.status === 'active' ? 'secondary' : 'outline'}
               className="shrink-0 px-1.5 py-0 text-[10px] font-medium"
             >
               {t(schedule?.status === 'active' ? 'statusActive' : 'statusPaused')}
             </Badge>
-            <SheetTitle className="truncate text-base">{schedule?.name}</SheetTitle>
           </div>
           <SheetDescription className="flex flex-wrap items-center gap-x-2 text-xs">
             <span>{when}</span>
             <span>·</span>
             <span className="tabular-nums">{nextRun}</span>
           </SheetDescription>
-        </SheetHeader>
+        </div>
         <div className="min-h-0 flex-1 overflow-y-auto">
-          {query.isLoading && <ListSkeleton rows={4} className="p-4" rowClassName="h-12" />}
+          {query.isLoading && <ListSkeleton rows={4} className="px-6 py-4" rowClassName="h-12" />}
           {query.isError && (
-            <div className="space-y-2 p-4">
+            <div className="space-y-2 px-6 py-4">
               <p role="alert" className="text-xs text-destructive">
                 {tRun('loadError')}
               </p>

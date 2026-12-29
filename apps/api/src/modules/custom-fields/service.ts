@@ -4,10 +4,11 @@ import {
   aiAgent,
   customField,
   customFieldOption,
+  issueFieldMember,
   issueFieldOption,
   issueFieldValue,
 } from '@repo/db';
-import { and, asc, eq, inArray, isNull, or, sql, type SQL } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNotNull, isNull, or, sql, type SQL } from 'drizzle-orm';
 import { HttpError } from '#shared/lib';
 import { getIssueTypeById } from '#modules/issue-types/service';
 
@@ -28,7 +29,8 @@ export type CustomFieldType =
   | 'datetime_range'
   | 'select'
   | 'multi_select'
-  | 'member';
+  | 'member'
+  | 'multi_member';
 
 // Who a member field may hold. Null for every other field type.
 export type MemberScope = 'all' | 'humans' | 'agents';
@@ -51,7 +53,7 @@ export interface CustomFieldRow {
   options: CustomFieldOptionRow[];
 }
 
-function mapField(
+export function mapField(
   row: typeof customField.$inferSelect,
   options: CustomFieldOptionRow[],
 ): CustomFieldRow {
@@ -67,6 +69,10 @@ function mapField(
   };
 }
 
+export function mapOption(row: typeof customFieldOption.$inferSelect): CustomFieldOptionRow {
+  return { id: row.id, value: row.value, color: row.color, position: row.position };
+}
+
 // Loads the options for the given field ids, grouped by field, each list ordered
 // by position. Returns an empty map for no ids.
 async function optionsByField(fieldIds: number[]): Promise<Map<number, CustomFieldOptionRow[]>> {
@@ -80,7 +86,7 @@ async function optionsByField(fieldIds: number[]): Promise<Map<number, CustomFie
   for (const o of rows) {
     let list = byField.get(o.fieldId);
     if (!list) byField.set(o.fieldId, (list = []));
-    list.push({ id: o.id, value: o.value, color: o.color, position: o.position });
+    list.push(mapOption(o));
   }
   return byField;
 }
@@ -122,7 +128,7 @@ export async function listAgentMemberFieldIds(projectIds: number[]): Promise<num
     .where(
       and(
         inArray(customField.projectId, projectIds),
-        eq(customField.fieldType, 'member'),
+        inArray(customField.fieldType, ['member', 'multi_member']),
         inArray(customField.memberScope, ['all', 'agents']),
       ),
     );
@@ -179,7 +185,7 @@ export async function createCustomField(input: {
         issueTypeId,
         name: input.name,
         fieldType: input.fieldType,
-        memberScope: input.fieldType === 'member' ? (input.memberScope ?? 'all') : null,
+        memberScope: holdsMembers(input.fieldType) ? (input.memberScope ?? 'all') : null,
         showInBody: input.showInBody ?? false,
         position: Number(pos),
       })
@@ -200,12 +206,19 @@ function holdsOptions(fieldType: CustomFieldType): boolean {
   return fieldType === 'select' || fieldType === 'multi_select';
 }
 
-// Every value issues hold in the field, both the scalar rows and the selections of
-// its options. A value is written into the column of the type it was set under, so
-// it is unreadable once the field carries another type.
+// The field types that hold people: one in 'member', several in 'multi_member'. Both
+// carry a member scope.
+export function holdsMembers(fieldType: string): boolean {
+  return fieldType === 'member' || fieldType === 'multi_member';
+}
+
+// Every value issues hold in the field: the scalar rows, the selections of its options
+// and the people it holds. A value is written into the column of the type it was set
+// under, so it is unreadable once the field carries another type.
 async function clearFieldValues(tx: Transaction, fieldId: number): Promise<void> {
   await tx.delete(issueFieldValue).where(eq(issueFieldValue.fieldId, fieldId));
   await tx.delete(issueFieldOption).where(eq(issueFieldOption.fieldId, fieldId));
+  await tx.delete(issueFieldMember).where(eq(issueFieldMember.fieldId, fieldId));
 }
 
 // Clears the members a narrowed scope no longer allows, leaving the rest in place.
@@ -223,11 +236,21 @@ async function clearMembersOutOfScope(
     .where(
       and(eq(issueFieldValue.fieldId, fieldId), scope === 'humans' ? isAgent : sql`NOT ${isAgent}`),
     );
+  const isAgentMember = sql`EXISTS (SELECT 1 FROM ${aiAgent} WHERE ${aiAgent.userId} = ${issueFieldMember.userId})`;
+  await tx
+    .delete(issueFieldMember)
+    .where(
+      and(
+        eq(issueFieldMember.fieldId, fieldId),
+        scope === 'humans' ? isAgentMember : sql`NOT ${isAgentMember}`,
+      ),
+    );
 }
 
 // Writes the option list a select field should end up with. An option that arrives
-// with an id is renamed in place, so the issues holding it keep it; one that is left
-// out is deleted, and its selections go with it.
+// with an id of the field is renamed in place, so the issues holding it keep it; one that
+// is left out is deleted, and its selections go with it. Only the first entry with an id
+// renames that option: a repeat, like an unknown id, is a new option.
 async function syncOptions(
   tx: Transaction,
   fieldId: number,
@@ -238,29 +261,55 @@ async function syncOptions(
   if (new Set(values).size !== values.length) {
     throw new HttpError(400, 'Option values must be unique');
   }
-  const byId = new Map(existing.map((o) => [o.id, o]));
-  const kept = new Set(
-    next.map((o) => o.id).filter((id): id is number => id != null && byId.has(id)),
-  );
-  const removed = existing.filter((o) => !kept.has(o.id)).map((o) => o.id);
-  if (removed.length > 0) {
-    await tx.delete(customFieldOption).where(inArray(customFieldOption.id, removed));
+  const free = new Set(existing.map((o) => o.id));
+  const renamed: { id: number; value: string; position: number }[] = [];
+  const added: { fieldId: number; value: string; position: number }[] = [];
+  for (const [position, { id, value }] of next.entries()) {
+    if (id != null && free.delete(id)) renamed.push({ id, value, position });
+    else added.push({ fieldId, value, position });
   }
-  for (const [position, option] of next.entries()) {
-    if (option.id != null && kept.has(option.id)) {
-      await tx
-        .update(customFieldOption)
-        .set({ value: option.value, position })
-        .where(eq(customFieldOption.id, option.id));
-    } else {
-      await tx.insert(customFieldOption).values({ fieldId, value: option.value, position });
-    }
+  if (free.size > 0) {
+    await tx.delete(customFieldOption).where(inArray(customFieldOption.id, [...free]));
   }
+  if (renamed.length > 0) {
+    // UNIQUE(field_id, value) is checked row by row, so a rename into a value another
+    // renamed option still holds would fail by row order. Each renamed option first takes
+    // a value no option holds before or after: '#' repeated before its id.
+    const taken = new Set([...existing.map((o) => o.value), ...values]);
+    const placeholder = (id: number) => {
+      let value = `#${id}`;
+      while (taken.has(value)) value = `#${value}`;
+      return value;
+    };
+    await writeOptions(
+      tx,
+      renamed.map((o) => ({ ...o, value: placeholder(o.id) })),
+    );
+    await writeOptions(tx, renamed);
+  }
+  if (added.length > 0) await tx.insert(customFieldOption).values(added);
+}
+
+async function writeOptions(
+  tx: Transaction,
+  rows: { id: number; value: string; position: number }[],
+): Promise<void> {
+  const ids = sql.param(rows.map((o) => o.id));
+  const values = sql.param(rows.map((o) => o.value));
+  const positions = sql.param(rows.map((o) => o.position));
+  await tx
+    .update(customFieldOption)
+    .set({ value: sql`next.value`, position: sql`next.position` })
+    .from(
+      sql`unnest(${ids}::int[], ${values}::text[], ${positions}::int[]) AS next(id, value, position)`,
+    )
+    .where(eq(customFieldOption.id, sql`next.id`));
 }
 
 // Updates a field, scoped to its project. Returns null when no field of that id
 // exists in the project. A field can be reshaped after creation, and the values
-// issues already hold follow the reshape: changing the type clears them, narrowing
+// issues already hold follow the reshape: changing the type clears them (a member
+// field that comes to hold several people keeps the one it held), narrowing
 // a member scope clears the ones it no longer allows, and dropping an option clears
 // the selections of it.
 export async function updateCustomField(
@@ -280,11 +329,12 @@ export async function updateCustomField(
   const fieldType = patch.fieldType ?? current.fieldType;
   const typeChanged = fieldType !== current.fieldType;
   // A field that has just become a member field carries no scope yet, so it starts
-  // at the same default a new one gets.
+  // at the same default a new one gets; one that held people already keeps its scope.
   let memberScope: MemberScope | null = null;
-  if (fieldType === 'member') {
-    memberScope = patch.memberScope ?? (typeChanged ? 'all' : current.memberScope);
+  if (holdsMembers(fieldType)) {
+    memberScope = patch.memberScope ?? current.memberScope ?? 'all';
   }
+  const scopeChanged = memberScope !== null && memberScope !== current.memberScope;
 
   await db.transaction(async (tx) => {
     await tx
@@ -298,17 +348,33 @@ export async function updateCustomField(
       .where(and(eq(customField.id, id), eq(customField.projectId, projectId)));
 
     if (typeChanged) {
+      const kept =
+        current.fieldType === 'member' && fieldType === 'multi_member'
+          ? await tx
+              .select({
+                issueId: issueFieldValue.issueId,
+                fieldId: issueFieldValue.fieldId,
+                userId: sql<string>`${issueFieldValue.valueUserId}`,
+              })
+              .from(issueFieldValue)
+              .where(and(eq(issueFieldValue.fieldId, id), isNotNull(issueFieldValue.valueUserId)))
+          : [];
       await clearFieldValues(tx, id);
+      if (kept.length > 0) {
+        await tx.insert(issueFieldMember).values(kept);
+        // The people carried over were checked against the old scope.
+        if (memberScope !== null && scopeChanged) await clearMembersOutOfScope(tx, id, memberScope);
+      }
       if (!holdsOptions(fieldType)) {
         await tx.delete(customFieldOption).where(eq(customFieldOption.fieldId, id));
       }
-    } else if (memberScope != null && memberScope !== current.memberScope) {
+    } else if (memberScope !== null && scopeChanged) {
       await clearMembersOutOfScope(tx, id, memberScope);
     }
 
     // A field that no longer takes agents drops its agent triggers: kept, they would
     // arm again on their own once the field takes agents anew.
-    if (fieldType !== 'member' || memberScope === 'humans') {
+    if (!holdsMembers(fieldType) || memberScope === 'humans') {
       await tx.delete(agentFieldTrigger).where(eq(agentFieldTrigger.fieldId, id));
     }
 

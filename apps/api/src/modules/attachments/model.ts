@@ -12,6 +12,11 @@ export const AttachmentResponse = t.Object({
 
 export const AttachmentListResponse = t.Array(AttachmentResponse);
 
+// `commentCount`: the comments that embed the file. It cannot be deleted while it is above 0.
+export const IssueAttachmentListResponse = t.Array(
+  t.Composite([AttachmentResponse, t.Object({ commentCount: t.Number() })]),
+);
+
 // What a readable file holds: a parsed table for a spreadsheet or document, the full
 // text for a text file or a PDF.
 export const AttachmentContent = t.Object({
@@ -40,7 +45,7 @@ export const ViewAttachmentsResponse = t.Object({
 });
 
 export const viewAttachmentQuery = t.Object({
-  attachment: t.String({ description: "The attachment's url, or its id." }),
+  attachment: t.String({ description: 'Attachment url or id.' }),
 });
 
 export const issueParams = t.Object({ issueId: t.Numeric() });
@@ -59,3 +64,38 @@ export const importAttachmentBody = t.Object({
 });
 
 export const rawAttachmentQuery = t.Object({ download: t.Optional(t.String()) });
+
+export const createAttachmentUploadBody = t.Object({
+  filename: t.String({ minLength: 1, description: 'Original file name, e.g. "screenshot.png".' }),
+  sha256: t.String({
+    pattern: '^[0-9a-fA-F]{64}$',
+    description: 'Hex SHA-256 digest of the file bytes (64 hex characters).',
+  }),
+  contentType: t.Optional(
+    t.String({
+      minLength: 1,
+      description: 'MIME type (e.g. "image/png"). Inferred from filename extension if omitted.',
+    }),
+  ),
+  sizeBytes: t.Optional(
+    t.Integer({
+      minimum: 1,
+      description:
+        'Exact file size in bytes. Validated upfront against instance limits and quotas, and enforced on upload.',
+    }),
+  ),
+});
+
+export const AttachmentUploadUrlResponse = t.Object({
+  uploadUrl: t.String({
+    description:
+      'Short-lived, single-use upload URL. Upload raw file bytes directly with `curl -fsS -T <path> "<uploadUrl>"` or `curl -fsS --data-binary @<path> "<uploadUrl>"`. The upload returns the created attachment JSON.',
+  }),
+  method: t.String({ description: 'Preferred HTTP method ("PUT"; "POST" is also accepted).' }),
+  expiresAt: t.String({ description: 'ISO-8601 timestamp when uploadUrl expires.' }),
+  maxBytes: t.Integer({ description: 'Maximum accepted file size in bytes.' }),
+  filename: t.String({ description: 'Sanitized filename that will be stored.' }),
+  contentType: t.String({ description: 'Resolved MIME type that will be stored.' }),
+});
+
+export const uploadTokenParams = t.Object({ token: t.String({ minLength: 1, maxLength: 4096 }) });

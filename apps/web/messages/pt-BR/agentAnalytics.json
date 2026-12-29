@@ -1,18 +1,19 @@
 {
   "window": "{days, plural, =1 {Últimas 24 horas} other {Últimos # dias}}",
-  "retentionNote": "Apenas agentes internos. Execuções mais antigas que a retenção de rastros da instância não são contadas.",
+  "period": "Período",
+  "retentionNote": "Apenas agentes internos. Sessões mais antigas que a retenção de rastros da instância não são contadas.",
   "noComparison": "Nada para comparar",
   "vsPrevious": "contra {value} antes",
   "deletedAgent": "Agente excluído",
   "deletedProject": "Projeto excluído",
-  "allProjects": "Todos os projetos",
+  "projects": "Projetos",
   "totalTokens": "Total de tokens",
   "totalCost": "Custo total",
   "stats": {
     "cost": "Custo dos modelos",
     "tokens": "Tokens",
-    "runs": "Execuções",
-    "errors": "Execuções com falha"
+    "runs": "Sessões",
+    "errors": "Sessões com falha"
   },
   "unpriced": "{count, plural, one {# modelo sem preço} other {# modelos sem preço}}",
   "setPrices": "Definir preços",
@@ -36,17 +37,17 @@
   "byAgent": {
     "title": "Por agente",
     "description": "Quanto cada agente usou.",
-    "empty": "Nenhuma execução de agente neste período"
+    "empty": "Nenhuma sessão de agente neste período"
   },
   "byProject": {
     "title": "Por projeto",
     "description": "Quanto os agentes usaram em cada projeto.",
-    "empty": "Nenhuma execução de agente neste período"
+    "empty": "Nenhuma sessão de agente neste período"
   },
   "byTeam": {
     "title": "Por equipe",
     "description": "Quanto os agentes de cada equipe usaram.",
-    "empty": "Nenhuma execução de agente neste período"
+    "empty": "Nenhuma sessão de agente neste período"
   },
   "overTime": {
     "title": "Ao longo do tempo",
@@ -54,21 +55,25 @@
     "empty": "Nenhum consumo neste período"
   },
   "preview": {
-    "title": "Mais no Cloud e no Pro",
-    "description": "Gastos por pessoa e gatilho, duração das execuções e chamadas de ferramentas. Disponível no Cloud e no Pro auto-hospedado.",
+    "title": "Mais no It's a Plan Pro",
+    "description": "Gastos por pessoa, gatilho, agendamento e fluxo, duração das sessões e chamadas de ferramentas. Disponível no It's a Plan Pro.",
     "hide": "Ocultar",
     "show": "Mostrar",
     "byPerson": {
       "title": "Por pessoa",
-      "description": "Quem iniciou execuções em um chat ou com uma menção."
+      "description": "Quem iniciou sessões em um chat ou com uma menção."
     },
     "byTrigger": {
       "title": "Por gatilho",
-      "description": "Chat, menção, agendamento ou evento de tarefa."
+      "description": "O que iniciou as sessões."
     },
     "bySchedule": {
       "title": "Por agendamento",
       "description": "Quanto cada agendamento gastou."
+    },
+    "byWorkflow": {
+      "title": "Por fluxo",
+      "description": "Quanto cada fluxo usou."
     },
     "tools": {
       "title": "Ferramentas",

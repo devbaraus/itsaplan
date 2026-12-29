@@ -55,6 +55,17 @@ describe('attachments', () => {
     expect((await uploadFile(asOwner, issueId, 'c.txt', 'text/plain', 'fits')).status).toBe(201);
   });
 
+  it('stores every one of many files uploaded at once', async () => {
+    const { asOwner, issueId } = await setupIssue();
+
+    // More than the database pool has connections.
+    const results = await Promise.all(
+      Array.from({ length: 20 }, (_, i) => uploadFile(asOwner, issueId, `${i}.txt`, 'text/plain')),
+    );
+
+    expect(results.map((result) => result.status)).toEqual(Array(20).fill(201));
+  });
+
   it('uploads bytes, serves them on the public raw route, and deletes them', async () => {
     const { asOwner, issueId } = await setupIssue();
 
@@ -112,24 +123,18 @@ describe('attachments', () => {
     ).data!;
     expect(
       (
-        await asOwner
-          .projects({ projectKey: 'MKT' })
-          .documents({ documentId: page.id })
-          .assets.post({
-            file: new File([initial], 'document.txt', { type: 'text/plain' }),
-          })
+        await asOwner.documents({ documentId: page.id }).assets.post({
+          file: new File([initial], 'document.txt', { type: 'text/plain' }),
+        })
       ).status,
     ).toBe(201);
 
     const contender = 'y'.repeat(200 * 1024);
     const results = await Promise.all([
       uploadFile(asOwner, issueId, 'parallel-issue.txt', 'text/plain', contender),
-      asOwner
-        .projects({ projectKey: 'MKT' })
-        .documents({ documentId: page.id })
-        .assets.post({
-          file: new File([contender], 'parallel-document.txt', { type: 'text/plain' }),
-        }),
+      asOwner.documents({ documentId: page.id }).assets.post({
+        file: new File([contender], 'parallel-document.txt', { type: 'text/plain' }),
+      }),
     ]);
     expect(results.map((result) => result.status).sort()).toEqual([201, 413]);
   });
@@ -283,6 +288,62 @@ describe('attachments', () => {
       const res = await outsider.attachments({ publicId: up.data!.id }).delete();
       expect(res.status).toBe(403);
     });
+
+    it('refuses to delete a file while a comment embeds it, and allows it once none does', async () => {
+      const { asOwner, issueId } = await setupIssue();
+      const shot = await uploadFile(asOwner, issueId, 'shot.png', 'image/png');
+      const other = await uploadFile(asOwner, issueId, 'other.png', 'image/png');
+      const embed = `![shot.png](/media${shot.data!.url})`;
+      const comment = await asOwner
+        .issues({ issueId })
+        .comments.post({ body: `What I see:\n\n${embed}` });
+      const second = await asOwner.issues({ issueId }).comments.post({ body: embed });
+
+      const list = await asOwner.issues({ issueId }).attachments.get();
+      expect(list.data!.map((a) => [a.filename, a.commentCount])).toEqual([
+        ['shot.png', 2],
+        ['other.png', 0],
+      ]);
+      const refused = await asOwner.attachments({ publicId: shot.data!.id }).delete();
+      expect(refused.status).toBe(409);
+      expect((await asOwner.attachments({ publicId: other.data!.id }).delete()).status).toBe(204);
+
+      await asOwner.comments({ commentId: comment.data!.id }).patch({ body: 'What I see' });
+      expect((await asOwner.attachments({ publicId: shot.data!.id }).delete()).status).toBe(409);
+      await asOwner.comments({ commentId: second.data!.id }).delete();
+      expect((await asOwner.attachments({ publicId: shot.data!.id }).delete()).status).toBe(204);
+    });
+
+    it('strips the embeds of the deleted file from the description', async () => {
+      const { asOwner, issueId } = await setupIssue();
+      const shot = (await uploadFile(asOwner, issueId, 'shot.png', 'image/png')).data!;
+      const other = (await uploadFile(asOwner, issueId, 'other.txt', 'text/plain')).data!;
+      const kept = `[other.txt](/media${other.url})`;
+      await asOwner.issues({ issueId }).patch({
+        description: `Intro\n\n![shot.png](/media${shot.url})\n\n<img src="/media${shot.url}" width="200">\n\n${kept}`,
+      });
+
+      expect((await asOwner.attachments({ publicId: shot.id }).delete()).status).toBe(204);
+
+      const read = await asOwner.issues({ issueId }).get();
+      expect(read.data!.description).toBe(`Intro\n\n${kept}`);
+    });
+
+    // A scan that starts over from each opener takes seconds on this description and blocks
+    // every other request. The bound leaves room for a loaded machine.
+    it('stays fast on a description of tags that never close', async () => {
+      const { asOwner, issueId } = await setupIssue();
+      const file = (await uploadFile(asOwner, issueId, 'shot.png', 'image/png')).data!;
+      const description = `<img ${file.id}`.repeat(1_200);
+      await asOwner.issues({ issueId }).patch({ description });
+
+      const started = performance.now();
+      const res = await asOwner.attachments({ publicId: file.id }).delete();
+
+      expect(res.status).toBe(204);
+      expect(performance.now() - started).toBeLessThan(1_000);
+      expect((await asOwner.issues({ issueId }).get()).data!.description).toBe(description);
+    }, 30_000);
   });
 
   // The raw route is public and same-origin as the UI, and serves

@@ -3,24 +3,25 @@ import Modal from './Modal';
 import { Button } from '@/components/ui/button';
 import { useTranslations } from 'next-intl';
 
-// A modal with a destructive confirm button that owns the busy state and the
-// try/catch around the action. Callers put the dialog-specific body in `children`
-// and supply the action. A failed action is toasted globally; the dialog stays
-// open so the user can retry. Used by the delete confirmations (label/type/state/
-// project) and the members/roles flows.
+// A modal whose confirm button owns the busy state and the try/catch around the action.
 export default function ConfirmDialog({
   title,
+  scope,
   children,
   confirmLabel,
   confirmDisabled = false,
+  destructive = true,
   wide = false,
   onConfirm,
   onClose,
 }: {
   title: string;
+  // See Modal.
+  scope?: ReactNode;
   children?: ReactNode;
   confirmLabel: string;
   confirmDisabled?: boolean;
+  destructive?: boolean;
   wide?: boolean | 'xl';
   onConfirm: () => Promise<void>;
   onClose: () => void;
@@ -40,14 +41,25 @@ export default function ConfirmDialog({
   }
 
   return (
-    <Modal title={title} onClose={onClose} wide={wide}>
-      <div className="space-y-4">
-        {children}
+    <Modal
+      title={title}
+      scope={scope}
+      onClose={onClose}
+      wide={wide}
+      className={wide ? undefined : 'sm:max-w-[480px]'}
+      hideClose
+    >
+      <div className="flex flex-col gap-6">
+        {children && <div className="flex flex-col gap-4 wrap-anywhere">{children}</div>}
         <div className="flex justify-end gap-2">
-          <Button variant="outline" onClick={onClose} disabled={busy}>
+          <Button variant="ghost" onClick={onClose} disabled={busy}>
             {t('cancel')}
           </Button>
-          <Button variant="destructive" onClick={confirm} disabled={busy || confirmDisabled}>
+          <Button
+            variant={destructive ? 'destructive' : 'default'}
+            onClick={confirm}
+            disabled={busy || confirmDisabled}
+          >
             {confirmLabel}
           </Button>
         </div>

@@ -18,7 +18,10 @@ export interface IssueRef {
   title: string;
   columnId: number;
   typeId: number | null;
+  assigneeUserId: string | null;
   archived: boolean;
+  // Null until attachIssueSources sets it, and on a public share.
+  source: string | null;
 }
 
 function refRowsWhere(condition: SQL) {
@@ -30,6 +33,7 @@ function refRowsWhere(condition: SQL) {
       title: issue.title,
       columnId: issue.columnId,
       typeId: issue.typeId,
+      assigneeUserId: issue.assigneeUserId,
       archivedAt: issue.archivedAt,
       parentId: issue.parentId,
     })
@@ -47,7 +51,9 @@ function toRef(row: Awaited<ReturnType<typeof refRowsWhere>>[number]): IssueRef 
     title: row.title,
     columnId: row.columnId,
     typeId: row.typeId,
+    assigneeUserId: row.assigneeUserId,
     archived: row.archivedAt !== null,
+    source: null,
   };
 }
 
@@ -101,24 +107,11 @@ export async function getParentRef(parentId: number | null): Promise<IssueRef | 
   return (await refsWhere(eq(issue.id, parentId)))[0] ?? null;
 }
 
-// Puts each of the board's issues together with how many subtasks it has, archived
-// ones included. The board itself lists only active issues, so it cannot count them
-// from its own payload — and it has to know about the archived ones too, since they
-// are what a delete or an archive asks about.
-export async function attachSubtaskCounts<T extends { id: number }>(
-  issues: T[],
-  projectId: number,
-): Promise<(T & { subtaskCount: number })[]> {
-  const parent = alias(issue, 'parent_issue');
-  const rows = await db
-    .select({ parentId: issue.parentId, count: sql<number>`count(*)::int` })
-    .from(issue)
-    .innerJoin(parent, eq(parent.id, issue.parentId))
-    .where(eq(parent.projectId, projectId))
-    .groupBy(issue.parentId);
-  const byParent = new Map(rows.map((row) => [row.parentId, row.count]));
-  return issues.map((row) => ({ ...row, subtaskCount: byParent.get(row.id) ?? 0 }));
-}
+// How many subtasks an issue has, archived ones included, as a column of a query over issue.
+// The board lists only active issues, so it cannot count them from its own payload, and a
+// delete or an archive asks about the archived ones too.
+export const subtaskCount = sql<number>`(
+  SELECT count(*)::int FROM ${issue} c WHERE c.parent_id = ${issue}.id)`;
 
 // Brings back the archived subtasks of a restored issue, and theirs under them, so
 // a restore is the reverse of the cascading archive that took them with it. A
@@ -148,6 +141,19 @@ export interface SubtaskDisposition {
   newParentId?: number;
 }
 
+// Refuses to delete or archive issues that have subtasks while the caller has not chosen what
+// happens to them. Returns the issues that have some.
+export async function assertSubtasksChosen(
+  projectId: number,
+  issueIds: number[],
+  choice: unknown,
+): Promise<number[]> {
+  const parents = await issuesWithSubtasks(projectId, issueIds);
+  if (parents.length > 0 && !choice)
+    throw new HttpError(409, 'Choose what happens to the subtasks: cascade, detach or reassign');
+  return parents;
+}
+
 // Applies the caller's choice to the subtasks of every issue about to be deleted or
 // archived. An issue with no subtasks needs no choice; one that has them and was
 // given none is rejected with a 409, so nothing is removed until the caller says
@@ -163,10 +169,8 @@ export async function disposeSubtasksOf(
   disposition: SubtaskDisposition | undefined,
   actorUserId?: string | null,
 ): Promise<AttachmentRow[]> {
-  const parents = await issuesWithSubtasks(projectId, issueIds);
-  if (parents.length === 0) return [];
-  if (!disposition)
-    throw new HttpError(409, 'Choose what happens to the subtasks: cascade, detach or reassign');
+  const parents = await assertSubtasksChosen(projectId, issueIds, disposition);
+  if (parents.length === 0 || !disposition) return [];
   // Resolved once, against the whole request, so a target the subtasks cannot move
   // to is rejected before anything is written.
   const newParentId =
@@ -186,6 +190,22 @@ export async function disposeSubtasksOf(
       )),
     );
   return attachments;
+}
+
+// Moves every subtask of `fromId` under `toId`, or removes their parent when toId is
+// null. Their own subtasks move with them. Every link is checked before the first
+// subtask moves, so a refused one leaves all of them where they were.
+export async function moveSubtasks(
+  projectId: number,
+  fromId: number,
+  toId: number | null,
+  actorUserId?: string | null,
+): Promise<number> {
+  if (toId === fromId) throw new HttpError(400, 'The subtasks are already under this issue');
+  const subtasks = await subtasksInProject(projectId, fromId);
+  for (const subtask of subtasks) await assertTreeLink(subtask.id, toId);
+  for (const subtask of subtasks) await updateIssue(subtask.id, { parentId: toId }, actorUserId);
+  return subtasks.length;
 }
 
 // The ids of the project's issues that have subtasks, out of the given set.

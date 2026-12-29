@@ -2,10 +2,11 @@
   "account": {
     "profile": "个人资料",
     "preferences": "偏好设置",
+    "notifications": "通知",
     "accounts": "关联账户",
     "security": "安全",
     "api-keys": "API 密钥",
-    "invitations": "Invitations"
+    "invitations": "邀请"
   },
   "godGroups": {
     "management": "管理",
@@ -29,21 +30,29 @@
       "label": "系统角色",
       "description": "实例中所有团队都可使用的默认角色。"
     },
+    "problems": {
+      "label": "问题",
+      "description": "本实例配置中带来风险的项目，以及每一项的修复方法。"
+    },
     "general": {
       "label": "通用",
       "description": "适用于本实例所有工作区的设置。"
     },
     "authentication": {
       "label": "身份验证",
-      "description": "设置谁可以注册、如何验证账户以及可用的外部登录提供商。"
+      "description": "谁可以注册、如何登录，以及请求限制。"
     },
     "hotkeys": {
       "label": "键盘快捷键",
-      "description": "设置实例中所有用户的默认快捷键。每位用户可在偏好设置中重新绑定。"
+      "description": "所有用户的默认快捷键。每人可在偏好设置中自行更改。"
     },
     "storage": {
       "label": "存储",
       "description": "设置单个文件大小、允许的附件类型和每个项目的存储配额。"
+    },
+    "jobs": {
+      "label": "后台任务",
+      "description": "后台任务的运行频率与重试。更改无需重启即可生效。"
     },
     "email-templates": {
       "label": "邮件模板",
@@ -52,6 +61,14 @@
     "telegram": {
       "label": "Telegram",
       "description": "设置用户关联 Telegram 账户所用的机器人，以及项目未单独配置时发送通知的机器人。"
+    },
+    "slack": {
+      "label": "Slack",
+      "description": "以 Slack 私信发送通知。"
+    },
+    "discord": {
+      "label": "Discord",
+      "description": "以 Discord 私信发送通知。"
     },
     "email": {
       "label": "邮件服务商",
@@ -107,17 +124,21 @@
       "label": "定时任务",
       "description": "按固定时间重复运行代理任务。"
     },
+    "workflows": {
+      "label": "工作流",
+      "description": "智能体之间互相交接工作。"
+    },
     "webhooks": {
       "label": "Webhook",
       "description": "将项目事件发送到外部 URL，并使用每个 Webhook 独立的密钥签名。"
     },
     "forms": {
-      "label": "表单",
-      "description": "任何拿到链接的人都能在这里创建问题。"
+      "label": "请求",
+      "description": "接收团队外人员和 AI 代理请求的渠道。"
     },
     "git": {
       "label": "仓库",
-      "description": "当关联的拉取请求在 GitHub、GitLab、Gitea、Forgejo 或 Bitbucket 上合并时关闭工作项。"
+      "description": "在拉取请求合并时关闭对应工作项，并将仓库工作项同步到看板。"
     },
     "import-export": {
       "label": "导入/导出",
@@ -126,14 +147,14 @@
     "ai-agents": {
       "label": "AI 代理",
       "description": "在该项目中工作的 AI 代理。"
-    },
-    "queue": {
-      "label": "代理运行",
-      "description": "项目内部与外部代理的运行：进行中、等待中和已结束的。"
     }
   },
   "previews": {
-    "available": "可在 Cloud 和自托管 Pro 版中使用。",
+    "availableOn": {
+      "team": "可在 Team、Pro 和 Cloud 中使用。",
+      "pro": "可在 Pro 和 Cloud Business 中使用。"
+    },
+    "seePlans": "查看方案",
     "dashboard": {
       "title": "仪表盘",
       "description": "此工作区中各团队和项目的动态。",
@@ -202,29 +223,61 @@
       }
     },
     "forms": {
-      "new": "新建表单",
-      "columns": {
-        "form": "表单",
-        "link": "链接"
-      },
-      "enabled": "接收请求",
-      "tabs": {
-        "form": "表单",
-        "questions": "题目",
-        "issue": "问题",
-        "design": "外观"
-      },
-      "questionsHint": "始终会询问姓名和邮箱。",
-      "preview": "预览",
+      "channelsHint": "链接或你网站上的表单，或 API。",
+      "publicLocked": "链接、小组件和门户包含在 Pro 中",
+      "queueHint": "项目页面，用于回复请求并将其转为问题。",
+      "title": "联系支持",
       "name": "你的姓名",
-      "email": "邮箱"
+      "email": "邮箱",
+      "subject": "主题",
+      "subjectValue": "发票打开是空白的",
+      "details": "详情",
+      "detailsValue": "我下载了 PDF，但每一页都是白的。",
+      "send": "发送",
+      "waiting": "待处理",
+      "dock": {
+        "reply": "回复",
+        "accept": "接受",
+        "merge": "合并",
+        "decline": "拒绝",
+        "snooze": "稍后提醒"
+      },
+      "replyTo": "回复 {name}…",
+      "agents": {
+        "nameValue": "付款",
+        "descriptionValue": "退款、发票以及任何花钱的操作",
+        "actionValues": {
+          "refund": "退还付款",
+          "payInvoice": "支付发票"
+        }
+      }
+    },
+    "workflows": {
+      "steps": "步骤",
+      "sendBack": "退回",
+      "runs": "运行记录",
+      "runningNow": "正在运行",
+      "history": "历史",
+      "costSoFar": "目前费用",
+      "tokensSoFar": "目前 Token",
+      "agentRuns": "代理会话",
+      "tokens": "Token",
+      "cost": "费用",
+      "took": "用时",
+      "got": "收到的内容",
+      "returned": "返回的内容",
+      "task": "任务",
+      "notes": "退回意见",
+      "done": "完成",
+      "round": "轮次",
+      "fullLog": "完整日志"
     },
     "portal": {
       "title": "门户",
       "description": "人们向此工作区的项目提交请求并跟进的页面。",
       "general": "常规",
       "forms": "公开表单",
-      "formsHint": "此工作区的项目可以发布任何拿到链接的人都能填写的表单。关闭后，这些表单和门户将无法打开，项目设置中的表单部分也会隐藏；不会删除任何内容。",
+      "formsHint": "此工作区的项目可以发布任何拿到链接的人都能填写的表单。关闭后，这些表单和门户将无法打开，项目设置中的请求部分也会隐藏；不会删除任何内容。",
       "name": "名称",
       "nameHint": "人们在门户及其邮件中看到的名称，代替工作区名称。留空则显示工作区名称。",
       "address": "地址",
@@ -234,6 +287,69 @@
       "logoHint": "在门户和表单上代替门户名称显示。一个标志可用于两种主题。",
       "light": "浅色主题",
       "dark": "深色主题"
+    },
+    "documentTemplates": {
+      "title": "模板",
+      "description": "可直接用于文档的现成页面和区块",
+      "pages": "页面模板",
+      "pagesText": "模板是现成的起始页面，例如会议记录或项目简介。",
+      "pagesPlans": "It's a Plan Pro 的 Team 和 Pro 方案，以及 It's a Plan Cloud 的所有方案中可用。",
+      "blocks": "区块",
+      "blocksText": "区块是现成的页面片段，例如检查清单。在任意页面中用 \"/\" 插入。",
+      "blocksPlans": "It's a Plan Pro 的 Pro 方案，以及 It's a Plan Cloud 的 Business 方案中可用。",
+      "columns": {
+        "name": "名称",
+        "offeredIn": "可用范围",
+        "updatedBy": "修改人",
+        "updated": "修改时间"
+      },
+      "samples": {
+        "meeting": "会议记录",
+        "brief": "项目简介",
+        "postmortem": "事故复盘",
+        "decision": "决策记录",
+        "risks": "风险与应对措施",
+        "checklist": "发布检查清单"
+      }
+    }
+  },
+  "channels": {
+    "new": "新建渠道",
+    "types": {
+      "form": "表单",
+      "agents": "代理"
+    },
+    "typeHints": {
+      "form": "由团队外的人填写，或通过 API 提交。",
+      "agents": "由人工批准代理发送到此处的操作。"
+    },
+    "columns": {
+      "channel": "渠道",
+      "type": "类型",
+      "details": "详情",
+      "enabled": "接收请求"
+    },
+    "agentsHint": "AI 代理的所有请求都会到这里。",
+    "always": "始终",
+    "decides": "决定人：{name}",
+    "rules": {
+      "initiator": "代理为其工作的人",
+      "owner": "项目所有者"
+    },
+    "fields": {
+      "name": "名称",
+      "description": "描述",
+      "descriptionHint": "代理根据描述选择渠道。",
+      "incoming": "哪些请求会到这里",
+      "actions": "始终接收这些操作",
+      "actionsHint": "代理不做选择。",
+      "conditions": "仅限这些工作项",
+      "conditionsHint": "留空则全部接收。",
+      "decider": "由谁决定",
+      "person": "人员",
+      "deadline": "若在此时间内无人决定",
+      "deadlinePlans": "Pro 和 Cloud Business",
+      "passTo": "转交给"
     }
   }
 }

@@ -1,20 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { CallToolResultSchema, type CallToolRequest } from '@modelcontextprotocol/sdk/types.js';
-import { AjvJsonSchemaValidator } from '@modelcontextprotocol/sdk/validation/ajv';
-import type { JsonSchemaType } from '@modelcontextprotocol/sdk/validation/types.js';
+import { Client, InMemoryTransport } from '@modelcontextprotocol/client';
+import { AjvJsonSchemaValidator } from '@modelcontextprotocol/server/validators/ajv';
+import type { JsonSchemaType } from '@modelcontextprotocol/server';
 import { auth } from '@repo/auth';
 import { app, authedApi, ownWorkspaceId, createProject } from '#tests/helpers/app';
 import { signUpTestUser } from '#tests/helpers/auth';
 import { resetDb } from '#tests/helpers/db';
 import { buildMcpServer } from '../../server';
+import { callTool } from '../helpers';
 
 const clients: Client[] = [];
-
-async function callTool(client: Client, params: CallToolRequest['params']) {
-  return CallToolResultSchema.parse(await client.callTool(params));
-}
 
 async function connect(userId: string) {
   const { key } = await auth.api.createApiKey({ body: { userId, name: 'structured-results' } });
@@ -203,6 +198,264 @@ describe('MCP structured results through the SDK client', () => {
       ok: false,
       status: 404,
       error: { code: 'HTTP_404', retryable: false },
+    });
+  });
+
+  describe('compact results', () => {
+    async function setup() {
+      const owner = await signUpTestUser();
+      const api = authedApi(owner.cookie);
+      await createProject(api, { key: 'MKT', name: 'Marketing' });
+      const columns = (await api.projects({ projectKey: 'MKT' }).get()).data!.columns;
+      const issue = (
+        await api.projects({ projectKey: 'MKT' }).issues.post({
+          columnId: columns[0].id,
+          title: 'Release',
+          description: 'A long specification the caller already has.',
+        })
+      ).data!;
+      const client = await connect(owner.userId);
+      await client.listTools();
+      return { api, client, columns, issue };
+    }
+
+    // The text block and structuredContent carry the same data.
+    function dataOf(result: Awaited<ReturnType<typeof callTool>>) {
+      const text = result.content[0];
+      expect(text.type).toBe('text');
+      if (text.type === 'text')
+        expect(JSON.parse(text.text)).toEqual(result.structuredContent?.data);
+      return result.structuredContent?.data;
+    }
+
+    it('returns the compact result of an update by default, without empty values', async () => {
+      const { client, columns, issue } = await setup();
+
+      const result = await callTool(client, {
+        name: 'update_issue',
+        arguments: { issueId: issue.id, columnId: columns[1].id },
+      });
+
+      expect(result.isError).toBe(false);
+      expect(dataOf(result)).toEqual({
+        id: issue.id,
+        identifier: issue.identifier,
+        columnId: columns[1].id,
+        updatedAt: expect.any(String),
+      });
+    });
+
+    it('returns the compact result of a create, an archive, a restore and a move', async () => {
+      const { api, client, columns } = await setup();
+      const target = (await createProject(api, { key: 'OPS', name: 'Operations' })).data!;
+      const short = {
+        id: expect.any(Number),
+        identifier: expect.any(String),
+        columnId: expect.any(Number),
+        updatedAt: expect.any(String),
+      };
+
+      const created = dataOf(
+        await callTool(client, {
+          name: 'create_issue',
+          arguments: { projectKey: 'MKT', columnId: columns[0].id, title: 'Draft' },
+        }),
+      ) as { id: number };
+      expect(created).toEqual(short);
+      for (const name of ['archive_issue', 'restore_issue']) {
+        expect(
+          dataOf(await callTool(client, { name, arguments: { issueId: created.id } })),
+        ).toEqual(short);
+      }
+      const moved = dataOf(
+        await callTool(client, {
+          name: 'move_issue',
+          arguments: { issueId: created.id, projectId: target.id },
+        }),
+      );
+      expect(moved).toEqual(short);
+      expect(moved).toMatchObject({ identifier: expect.stringMatching(/^OPS-/) });
+    });
+
+    it('returns the full issue when the call sets view full', async () => {
+      const { client, columns, issue } = await setup();
+
+      const result = await callTool(client, {
+        name: 'update_issue',
+        arguments: { issueId: issue.id, columnId: columns[1].id, view: 'full' },
+      });
+
+      expect(result.isError).toBe(false);
+      expect(dataOf(result)).toMatchObject({
+        id: issue.id,
+        columnId: columns[1].id,
+        title: 'Release',
+        description: 'A long specification the caller already has.',
+        movedByAutomation: [],
+      });
+    });
+
+    it('lists the issues the subtask automations moved in the compact result', async () => {
+      const { api, client, columns, issue } = await setup();
+      const subtask = (
+        await api
+          .projects({ projectKey: 'MKT' })
+          .issues.post({ columnId: columns[0].id, title: 'Step', parentId: issue.id })
+      ).data!;
+      await api
+        .projects({ projectKey: 'MKT' })
+        .settings.subtasks.patch({ completeParent: false, closeSubtasks: true });
+      const done = columns.find((column) => column.stateType === 'completed')!;
+
+      const result = await callTool(client, {
+        name: 'update_issue',
+        arguments: { issueId: issue.id, columnId: done.id },
+      });
+
+      expect(dataOf(result)).toMatchObject({
+        id: issue.id,
+        columnId: done.id,
+        movedByAutomation: [{ id: subtask.id, identifier: subtask.identifier, columnId: done.id }],
+      });
+    });
+
+    it('cuts every row of an issue list unless the call sets view full', async () => {
+      const { api, client, columns, issue } = await setup();
+      const label = (
+        await api.projects({ projectKey: 'MKT' }).labels.post({ name: 'Launch', color: '#ff0000' })
+      ).data!;
+      await api.issues({ issueId: issue.id }).patch({ labelIds: [label.id], priority: 'high' });
+
+      const compact = dataOf(
+        await callTool(client, { name: 'list_issues', arguments: { projectKey: 'MKT' } }),
+      );
+      expect(compact).toEqual([
+        {
+          id: issue.id,
+          identifier: issue.identifier,
+          title: 'Release',
+          columnId: columns[0].id,
+          labelIds: [label.id],
+          priority: 'high',
+        },
+      ]);
+
+      const full = dataOf(
+        await callTool(client, {
+          name: 'list_issues',
+          arguments: { projectKey: 'MKT', view: 'full' },
+        }),
+      );
+      expect(full).toEqual([
+        expect.objectContaining({ id: issue.id, column: expect.any(Object), parentId: null }),
+      ]);
+    });
+
+    it('pages list_issues with startingAfter in compact and full results', async () => {
+      const { api, client, columns, issue } = await setup();
+      const last = (
+        await api
+          .projects({ projectKey: 'MKT' })
+          .issues.post({ columnId: columns[0].id, title: 'Next issue' })
+      ).data!;
+      const list = (args: Record<string, unknown> = {}) =>
+        callTool(client, {
+          name: 'list_issues',
+          arguments: { projectKey: 'MKT', sort: 'position', limit: 1, ...args },
+        });
+
+      const first = await list();
+      expect(first.structuredContent).toEqual({ ok: true, status: 200, data: dataOf(first) });
+      expect(dataOf(first)).toEqual([
+        { id: issue.id, identifier: issue.identifier, title: 'Release', columnId: columns[0].id },
+      ]);
+      for (const startingAfter of [0, '', null]) {
+        const page = await list({ startingAfter });
+        expect(page.structuredContent).toEqual(first.structuredContent);
+      }
+      const next = await list({ startingAfter: issue.id, view: 'full' });
+      expect(next.isError).toBe(false);
+      expect(dataOf(next)).toEqual([
+        expect.objectContaining({ id: last.id, column: expect.any(Object), parentId: null }),
+      ]);
+      const end = await list({ startingAfter: last.id });
+      expect(end.structuredContent).toEqual({ ok: true, status: 200, data: [] });
+      expect(dataOf(end)).toEqual([]);
+    });
+
+    it('rejects malformed startingAfter values before query serialization', async () => {
+      const { client, issue } = await setup();
+      for (const startingAfter of [false, [issue.id], String(issue.id)]) {
+        const result = await callTool(client, {
+          name: 'list_issues',
+          arguments: { projectKey: 'MKT', startingAfter },
+        });
+        expect(result.isError).toBe(true);
+        expect(result.structuredContent).toMatchObject({ ok: false, status: 400 });
+      }
+    });
+
+    it('returns an MCP error instead of restarting for an invalid startingAfter', async () => {
+      const { api, client, issue } = await setup();
+      expect((await api.issues({ issueId: issue.id }).archive.post()).status).toBe(200);
+      for (const startingAfter of [issue.id, -1, 1.5, 2_147_483_648]) {
+        const result = await callTool(client, {
+          name: 'list_issues',
+          arguments: { projectKey: 'MKT', startingAfter },
+        });
+        expect(result.isError).toBe(true);
+        expect(result.structuredContent).toMatchObject({ ok: false, status: 400 });
+      }
+    });
+
+    it('cuts every row of the project list unless the call sets view full', async () => {
+      const { api, client } = await setup();
+      const { project } = (await api.projects({ projectKey: 'MKT' }).get()).data!;
+      const list = async (args: Record<string, unknown>) =>
+        dataOf(await callTool(client, { name: 'list_projects', arguments: args }));
+      const row = {
+        id: project.id,
+        key: 'MKT',
+        ref: project.ref,
+        name: 'Marketing',
+        description: '',
+        teamId: project.teamId,
+        teamName: project.teamName,
+        role: 'owner',
+        lastActivityAt: expect.any(String),
+        isFavorite: false,
+        isHidden: false,
+      };
+
+      expect(await list({})).toEqual([row]);
+      expect(await list({ permissions: 'true' })).toEqual([
+        { ...row, permissions: expect.objectContaining({ work_items: expect.any(Object) }) },
+      ]);
+      expect(await list({ view: 'full' })).toEqual([
+        expect.objectContaining({ id: project.id, cyclesEnabled: true, archivedAt: null }),
+      ]);
+    });
+
+    it('offers the view argument on compact tools only', async () => {
+      const { client } = await setup();
+      const { tools } = await client.listTools();
+      const withView = tools
+        .filter((tool) => 'view' in (tool.inputSchema.properties ?? {}))
+        .map((tool) => tool.name)
+        .sort();
+
+      expect(withView).toEqual([
+        'archive_issue',
+        'create_issue',
+        'list_issues',
+        'list_issues_all_projects',
+        'list_projects',
+        'move_issue',
+        'restore_issue',
+        'search_issues',
+        'search_issues_all_projects',
+        'update_issue',
+      ]);
     });
   });
 });

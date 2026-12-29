@@ -31,6 +31,7 @@ const SCOPE: TrelloScope = {
   boardId: 'board-1',
   archivedCards: 'archive',
   memberEmails: { 'member-ada': 'ada@example.test', 'member-bob': 'bob@example.test' },
+  timezone: 'UTC',
 };
 
 const FIELD_DEFS: TrelloCustomFieldDef[] = [
@@ -189,6 +190,16 @@ describe('mapTrelloCard', () => {
       updatedAt: '2026-02-03T04:05:06.000Z',
       archivedAt: null,
     });
+  });
+
+  it('reads the start and due days in the time zone of the import', () => {
+    const issue = mapTrelloCard(
+      card({ start: '2026-02-02T02:00:00.000Z', due: '2026-02-11T01:00:00.000Z' }),
+      { ...SCOPE, timezone: 'America/New_York' },
+      LISTS,
+      [],
+    );
+    expect(issue).toMatchObject({ startDate: '2026-02-01', dueDate: '2026-02-10' });
   });
 
   it('archives a card that is archived itself or sits in an archived list', () => {
@@ -366,12 +377,14 @@ describe('trelloUploads', () => {
             upload('a1', 'image.png', 'image/png'),
             upload('a2', 'image.png', ''),
             { ...upload('a3', 'link', null), isUpload: false },
+            upload('a4', 'folder/image.png', null),
           ],
         }),
       ),
     ).toEqual([
       { sourceId: 'a1', filename: 'image.png', contentType: 'image/png', sizeBytes: 2048 },
       { sourceId: 'a2', filename: 'image (2).png', contentType: 'image/png', sizeBytes: 2048 },
+      { sourceId: 'a4', filename: 'image (3).png', contentType: 'image/png', sizeBytes: 2048 },
     ]);
   });
 });

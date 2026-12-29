@@ -5,6 +5,7 @@
 // back to per-view defaults, so the store grows new options without a migration.
 
 import type { CustomField } from '@/lib/api/endpoints/customFields';
+import { localeWeekStart } from '@/utils/dates';
 import type { ProjectFeatureSet } from '@/utils/projectFeatures';
 import type { Sort, WorkItemsView } from '@/utils/viewTypes';
 
@@ -12,17 +13,30 @@ import type { Sort, WorkItemsView } from '@/utils/viewTypes';
 // list (Table only). Project always groups by something. `subgroup` (below) adds a
 // second level: Project swimlanes / Table sub-sections, and may be 'none'.
 // A `cf:<id>` key groups by a member custom field, which holds one person or agent
-// the way assignee and delegate do.
+// the way assignee and delegate do. 'project' groups a board, whose issues come from
+// several projects.
 export type BuiltinGroupField =
-  'none' | 'status' | 'assignee' | 'delegate' | 'priority' | 'type' | 'initiative' | 'cycle';
+  | 'none'
+  | 'status'
+  | 'statusType'
+  | 'assignee'
+  | 'delegate'
+  | 'source'
+  | 'priority'
+  | 'type'
+  | 'initiative'
+  | 'cycle'
+  | 'project';
 export type GroupField = BuiltinGroupField | CustomFieldKey;
 
 // Issue properties that can be shown on a Project card or as a Table or Timeline
 // column.
-// 'id' is the issue identifier; 'status' the state; the rest map to issue
-// fields directly.
+// 'source' is the mark of where an issue came from, such as a repository host; 'id' the
+// issue identifier; 'status' the state; the rest map to issue fields directly.
 export type DisplayProperty =
+  | 'source'
   | 'id'
+  | 'project'
   | 'status'
   | 'priority'
   | 'type'
@@ -33,6 +47,7 @@ export type DisplayProperty =
   | 'labels'
   | 'estimatePoints'
   | 'estimateTime'
+  | 'loggedTime'
   | 'startDate'
   | 'dueDate'
   | 'created'
@@ -55,7 +70,9 @@ export const customFieldId = (key: CustomFieldKey): number => Number(key.slice(3
 // toggles and to keep column order stable regardless of toggle order. The name of
 // a property is a message under `display.properties`.
 export const DISPLAY_PROPERTIES: DisplayProperty[] = [
+  'source',
   'id',
+  'project',
   'status',
   'priority',
   'type',
@@ -66,6 +83,7 @@ export const DISPLAY_PROPERTIES: DisplayProperty[] = [
   'labels',
   'estimatePoints',
   'estimateTime',
+  'loggedTime',
   'startDate',
   'dueDate',
   'created',
@@ -73,11 +91,12 @@ export const DISPLAY_PROPERTIES: DisplayProperty[] = [
   'statusAge',
 ];
 
-// The grouping fields and display properties that need a section or an estimate
-// kind the project can have off. Grouping by one while its section is off would
-// render columns for something the project does not show, and its property would
-// print a value from there; an estimate property would offer a field the project
-// does not use.
+// The grouping fields and display properties that depend on a project setting
+// that can be off: an optional section, an estimate kind, time logging, or the several
+// projects of a board.
+// Grouping by one while its section is off would render columns for something
+// the project does not show, and its property would print a value from there; an
+// estimate or logged-time property would offer a field the project does not use.
 const SECTION_FIELDS: Partial<
   Record<BuiltinGroupField | DisplayProperty, keyof ProjectFeatureSet>
 > = {
@@ -85,6 +104,9 @@ const SECTION_FIELDS: Partial<
   cycle: 'cycles',
   estimatePoints: 'pointsEstimate',
   estimateTime: 'timeEstimate',
+  loggedTime: 'timeLogging',
+  project: 'projects',
+  statusType: 'projects',
 };
 
 // Whether a grouping field or display property applies to a project: the ones behind
@@ -117,13 +139,19 @@ export type TimelineScale = 'week' | 'month' | 'quarter';
 export type BuiltinDateField = 'dueDate' | 'startDate';
 export type DateField = BuiltinDateField | CustomFieldKey;
 
-// date-fns weekStartsOn: 0 Sunday, 1 Monday.
-export type WeekStart = 0 | 1;
+// date-fns weekStartsOn: 6 Saturday, 0 Sunday, 1 Monday.
+export type WeekStart = 6 | 0 | 1;
+export const WEEK_STARTS: WeekStart[] = [6, 0, 1];
 
 // How the Calendar lays out its days: a month grid, a column per day, or a column
 // per week.
 export type CalendarMode = 'month' | 'byDay' | 'byWeek';
 export const CALENDAR_MODES: CalendarMode[] = ['month', 'byDay', 'byWeek'];
+
+// Which subtasks a parent lists: every one, only those neither done nor canceled, or
+// only those in the parent's own column. The done/total count still counts every one.
+export type SubtaskFilter = 'all' | 'open' | 'parentStatus';
+export const SUBTASK_FILTERS: SubtaskFilter[] = ['all', 'open', 'parentStatus'];
 export const CALENDAR_MAX_DAYS = 7;
 export const CALENDAR_MAX_WEEKS = 4;
 
@@ -135,7 +163,10 @@ export interface ViewSettings {
   // panel never offers the primary field here, and normalizeViewSettings forces
   // it back to 'none' if it ever equals `group`.
   subgroup: GroupField;
+  showImagePreviews: boolean;
   showEmptyGroups: boolean;
+  // Whether the sub-groups stand apart as blocks. It has no effect without a sub-group.
+  separateGroups: boolean;
   // The issues' relations: rows under a Kanban card, sub-rows under a Table or
   // Timeline row. Off by default — the relations are an extra load, and most
   // boards do not use them.
@@ -150,6 +181,7 @@ export interface ViewSettings {
   // and a progress bar. A card unfolds on its own from there; changing this folds
   // or unfolds every card again.
   collapseSubtasks: boolean;
+  subtaskFilter: SubtaskFilter;
   properties: PropertyKey[];
   timelineScale: TimelineScale;
   // Initial Timeline group state. Individual group toggles are transient and do
@@ -180,17 +212,23 @@ export interface ViewSettings {
   // Group key of the column pinned to the start edge of the flat project, or null
   // when none is. Namespaced like hiddenGroups, and null for every other layout.
   pinnedGroup: string | null;
+  // Column ids in custom display order; empty falls back to the project's column order.
+  statusOrder: number[];
 }
 
 const DEFAULT_SORT: Sort = { field: 'manual', dir: 'asc' };
 
-// Options shared by every view; group, subgroup and properties differ per view.
-const COMMON: Omit<ViewSettings, 'group' | 'subgroup' | 'properties' | 'sort'> = {
+// Options shared by every view; group, subgroup and properties differ per view, the
+// week start per language.
+const COMMON: Omit<ViewSettings, 'group' | 'subgroup' | 'properties' | 'sort' | 'weekStart'> = {
+  showImagePreviews: false,
   showEmptyGroups: true,
+  separateGroups: false,
   showLinks: false,
   showSubtasks: true,
   separateSubtasks: false,
   collapseSubtasks: false,
+  subtaskFilter: 'open',
   timelineScale: 'week',
   timelineCollapseAll: false,
   calendarDateField: 'dueDate',
@@ -199,18 +237,20 @@ const COMMON: Omit<ViewSettings, 'group' | 'subgroup' | 'properties' | 'sort'> =
   calendarWeeks: CALENDAR_MAX_WEEKS,
   calendarSplitByDay: true,
   calendarUnscheduledCollapsed: false,
-  weekStart: 0,
   hiddenGroups: [],
   collapsedGroups: [],
   pinnedGroup: null,
+  statusOrder: [],
 };
 
 // The properties shown by default per view; the Timeline and Calendar lay issues
-// out by date and show none.
+// out by date and show none. 'project' shows only on a board: a single project leaves it
+// out like a property of a section that is off.
 const DEFAULT_PROPERTIES: Record<WorkItemsView, DisplayProperty[]> = {
   kanban: [
+    'source',
     'id',
-    'status',
+    'project',
     'statusAge',
     'priority',
     'type',
@@ -220,15 +260,20 @@ const DEFAULT_PROPERTIES: Record<WorkItemsView, DisplayProperty[]> = {
     'created',
     'updated',
   ],
-  table: ['priority', 'labels', 'startDate', 'dueDate', 'assignee'],
+  table: ['project', 'priority', 'labels', 'startDate', 'dueDate', 'assignee'],
   timeline: [],
   calendar: [],
 };
+
+// What a board under Home starts with over the layout's defaults. It holds the columns of
+// every project in it, and many are empty at any time, so it leaves empty columns out.
+export const BOARD_SETTINGS: Partial<ViewSettings> = { showEmptyGroups: false };
 
 export function defaultViewSettings(view: WorkItemsView): ViewSettings {
   const group: GroupField = view === 'calendar' ? 'none' : 'status';
   return {
     ...COMMON,
+    weekStart: localeWeekStart(),
     sort: { ...DEFAULT_SORT },
     group,
     subgroup: 'none',
@@ -239,15 +284,18 @@ export function defaultViewSettings(view: WorkItemsView): ViewSettings {
 const GROUP_FIELDS: BuiltinGroupField[] = [
   'none',
   'status',
+  'statusType',
   'assignee',
   'delegate',
+  'source',
   'priority',
   'type',
   'initiative',
   'cycle',
+  'project',
 ];
 const DISPLAY_VALUES: string[] = DISPLAY_PROPERTIES;
-const TIMELINE_SCALES: TimelineScale[] = ['week', 'month', 'quarter'];
+export const TIMELINE_SCALES: TimelineScale[] = ['week', 'month', 'quarter'];
 
 const isGroupField = (value: unknown): value is GroupField =>
   typeof value === 'string' &&
@@ -255,6 +303,9 @@ const isGroupField = (value: unknown): value is GroupField =>
 
 const isCount = (value: unknown, max: number): value is number =>
   typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= max;
+
+const isPositiveInt = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isInteger(value) && value > 0;
 
 function normalizeSort(sort: unknown): Sort | null {
   if (sort && typeof sort === 'object') {
@@ -313,13 +364,18 @@ export function normalizeViewSettings(
     sort: normalizeSort(s.sort) ?? d.sort,
     group,
     subgroup: rawSubgroup !== 'none' && rawSubgroup !== group ? rawSubgroup : 'none',
+    showImagePreviews: (view === 'kanban' || view === 'table') && s.showImagePreviews === true,
     showEmptyGroups: typeof s.showEmptyGroups === 'boolean' ? s.showEmptyGroups : d.showEmptyGroups,
+    separateGroups: typeof s.separateGroups === 'boolean' ? s.separateGroups : d.separateGroups,
     showLinks: typeof s.showLinks === 'boolean' ? s.showLinks : d.showLinks,
     showSubtasks: typeof s.showSubtasks === 'boolean' ? s.showSubtasks : d.showSubtasks,
     separateSubtasks:
       typeof s.separateSubtasks === 'boolean' ? s.separateSubtasks : d.separateSubtasks,
     collapseSubtasks:
       typeof s.collapseSubtasks === 'boolean' ? s.collapseSubtasks : d.collapseSubtasks,
+    subtaskFilter: SUBTASK_FILTERS.includes(s.subtaskFilter as SubtaskFilter)
+      ? (s.subtaskFilter as SubtaskFilter)
+      : d.subtaskFilter,
     // Stored order is preserved as-is (it is the Table column order, reorderable
     // by drag); only unknown entries are dropped. A since-deleted custom field's
     // key stays until the next reorder, and is ignored when rendering.
@@ -351,7 +407,9 @@ export function normalizeViewSettings(
       typeof s.calendarUnscheduledCollapsed === 'boolean'
         ? s.calendarUnscheduledCollapsed
         : d.calendarUnscheduledCollapsed,
-    weekStart: s.weekStart === 0 || s.weekStart === 1 ? s.weekStart : d.weekStart,
+    weekStart: WEEK_STARTS.includes(s.weekStart as WeekStart)
+      ? (s.weekStart as WeekStart)
+      : d.weekStart,
     hiddenGroups: Array.isArray(s.hiddenGroups)
       ? (s.hiddenGroups as unknown[]).filter((x): x is string => typeof x === 'string')
       : d.hiddenGroups,
@@ -359,6 +417,9 @@ export function normalizeViewSettings(
       ? (s.collapsedGroups as unknown[]).filter((x): x is string => typeof x === 'string')
       : d.collapsedGroups,
     pinnedGroup: typeof s.pinnedGroup === 'string' ? s.pinnedGroup : d.pinnedGroup,
+    statusOrder: Array.isArray(s.statusOrder)
+      ? [...new Set((s.statusOrder as unknown[]).filter(isPositiveInt))]
+      : d.statusOrder,
   };
 }
 
@@ -376,6 +437,15 @@ export function withoutHiddenSections(
     properties: settings.properties.filter((p) => isFieldEnabled(p, features)),
     showSubtasks: features.subtasks && settings.showSubtasks,
   };
+}
+
+// The same settings without a grouping by source, for a public link: it hides where the
+// issues came from, since a repository may be private.
+export function withoutSourceGrouping(settings: ViewSettings): ViewSettings {
+  const group = settings.group === 'source' ? 'status' : settings.group;
+  const subgroup =
+    settings.subgroup === 'source' || settings.subgroup === group ? 'none' : settings.subgroup;
+  return { ...settings, group, subgroup };
 }
 
 // The counterpart of withoutHiddenSections: puts the stored choices of a hidden
